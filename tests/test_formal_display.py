@@ -69,7 +69,7 @@ def test_render_formats_prose_and_table_measurements():
         "edge": dict(row, indicator_name="贷款余额（户均500000元）", value="99999999", unit="元", value_display="99,999,999元"),
     }
     content = _render({"issue_date": "2026年10月1日"}, {
-        "title": "风险提示函", "recipient": "甲行：", "opening": "覆盖率226.03305%。",
+        "title": "风险报告", "recipient": "甲行", "opening": "覆盖率226.03305%。",
         "overview": "截至2026-09-30，第77 / 82名，编号R12.3456，指标133.7127%。"
                     "临界金额10,000.00万元，另一笔为10,000万元。",
         "risk_sections": [{"heading": "跟踪92.32035个百分点的变动", "body": "小幅变动-0.00495百分点。"
@@ -127,13 +127,13 @@ def letter_submission():
         "allowed_evidence_ids": ["obs-1"],
     }
     clean = {
-        "title": "关于甲农商银行2026年9月末经营与风险情况的风险提示函",
-        "recipient": "甲农商银行：",
-        "opening": "截至2026年9月末，你行拨备覆盖率低于监管底线。",
-        "overview": "截至2026年9月末，你行总资产规模平稳。",
+        "title": "甲农商银行2026年9月末风险报告",
+        "recipient": "甲农商银行",
+        "opening": "截至2026年9月末，该行拨备覆盖率低于监管底线。",
+        "overview": "截至2026年9月末，该行总资产规模平稳。",
         "risk_sections": [{"heading": "拨备覆盖率低于监管底线", "body": "9月末拨备覆盖率为133.71%，低于150%参考线，列全辖第77名。", "evidence_ids": ["obs-1"]}],
         "suggestions": [{"heading": "强化拨备管理", "body": "逐月核查拨备计提充足性并制定补提计划。"}],
-        "closing_requirement": "请于15个工作日内书面报送整改方案。",
+        "closing_requirement": "该行在报告送达后15个工作日内书面报送整改方案。",
         "appendix_evidence_ids": ["obs-1"],
     }
     return brief, clean
@@ -145,6 +145,8 @@ def test_validate_letter_blocks_speculative_stress_and_fact_inference(letter_sub
 
     brief, clean = letter_submission
     validate_letter(brief, clean, ["obs-1"])
+    with pytest.raises(AnalysisError, match="closing_requirement.*本函"):
+        validate_letter(brief, {**clean, "closing_requirement": "收到本函后由专人跟踪。"}, ["obs-1"])
     for phrase, hit in (("全辖分位核验显示", "全辖分位核验"), ("分位反向组合", "分位反向组合"),
                         ("最低15%区间（第6位）", "最低15%区间"), ("反向分位组合", "反向分位组合"),
                         ("最高 12.5% 区间", "最高 12.5% 区间")):
@@ -183,7 +185,7 @@ def test_validate_letter_returns_all_business_issues(letter_submission):
         validate_letter(brief, letter, ["obs-1"], cautions)
 
     lines = str(rejected.value).splitlines()
-    assert lines[0].startswith("风险提示函：提交未通过，共发现 9 项问题")
+    assert lines[0].startswith("风险报告：提交未通过，共发现 9 项问题")
     issues = lines[1:-1]
     assert len(issues) == 9
     assert all(issue.startswith(f"{i}. ") for i, issue in enumerate(issues, 1))

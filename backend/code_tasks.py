@@ -227,7 +227,7 @@ def draft_code_report(run_id: str):
             raise HTTPException(409, "分析尚未完成，不能生成草稿")
         result = run.selection["code_result"]
         context = run.selection["task_context"]
-    lines = ["自主风险分析提示函（测试草稿）", "", f"任务截至：{context['as_of']}",
+    lines = ["自主分析风险报告（测试草稿）", "", f"数据截至：{context['as_of']}",
              result["summary"], "", "分析发现："]
     for finding in result["findings"]:
         lines.extend([f"{finding['org_id']}：{finding['statement']}", "证据：" + "、".join(finding["evidence_ids"])])
@@ -235,5 +235,5 @@ def draft_code_report(run_id: str):
     for item in result["evidence"]:
         lines.append(f"{item['evidence_id']} | {item['org_id']} | {item['indicator_name']} | {item['value_display']} | {item['data_date']}")
     lines.extend(["", f"结果文件：{result['result_file']}；SHA256：{result['result_sha256']}",
-                  "结论来自分析脚本与引用记录，具体原因和责任仍待人工核查。仅供测试，不构成真实发函。"])
+                  "结论来自分析脚本与引用记录，具体原因和责任仍待人工核查。仅供测试。"])
     return {"content": "\n".join(lines)}

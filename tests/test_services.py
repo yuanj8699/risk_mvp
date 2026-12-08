@@ -165,7 +165,8 @@ def test_template_and_read_only_tools_do_not_create_business_state(store):
     s.query_metrics(store.context, ["overdue_ratio", "npl_ratio"], history=True)
     template = s.get_letter_template()
     rendered = template["template"].format(org_name="合成行社082", data_date="2026-10-28", facts="事实", checks="建议", supplementary="")
-    assert "模拟下发不构成真实发函" in rendered
+    assert rendered.startswith("合成行社082风险报告（本地测试）")
+    assert "二、核查建议" in rendered and "仅支持模拟下发" in rendered
     with store.factory() as db:
         after = {table.name: len(db.execute(select(table)).all()) for table in m.Base.metadata.sorted_tables}
     assert before == after

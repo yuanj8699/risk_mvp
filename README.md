@@ -23,7 +23,8 @@
 
 ### 3. 正式「风险报告」自动生成、精修定稿与 Word 导出
 - **扫描后自动出报告**：全辖扫描完成后立即返回总览，并在后台并发池自动为重点高风险行社（默认优先 `≥3 项 P0 监管底线`，单批上限 `8` 家）撰写正式风险报告；总览页每 4 秒静默更新进度并支持失败重试，其余行社可按需手动生成。
-- **严口径公文撰写与复核**：
+- **风险报告撰写与复核**：
+  - 每份报告列明分析对象和数据日期，正文按风险概况、主要风险与指标表现、风险防范与整改建议、后续跟踪安排展开，附表列出可核对的实测指标。
   - 声明式监管底线（`letter_regulatory_floors`）与审慎表述护栏（`letter_caution_guards`）驱动；
   - 强制 **Read-Before-Cite（先查后引）**、**P0 底线零遗漏**、无内部代码/脏文案拦截；
   - **底层全精度 + 对外两位小数**：数据库与核验算子保留全精度，正式风险报告统一按财务四舍五入（`ROUND_HALF_UP`）保留 2 位小数（极小非零百分点变动保留 4 位防归零）。
@@ -66,7 +67,7 @@
 ┌──────────────────▼───────────────────────────────────▼─────────────┐
 │  Pi Agent 运行时 (agent/src → dist · @earendil-works/pi-agent-core) │
 │  ├─ risk-synthesis.ts (多批并发归并 + 定性表述护栏)                  │
-│  ├─ risk-letter.ts    (工具取证 + 算子核验 + P0底线复核撰函)         │
+│  ├─ risk-letter.ts    (工具取证 + 算子核验 + P0底线复核与报告撰写)         │
 │  ├─ follow-up.ts      (多轮归档证据问答 + 小Q改写补查)               │
 │  └─ code-exploration.ts (Docker 隔离 Python 自主分析)               │
 └────────────────────────────────────────────────────────────────────┘
@@ -167,7 +168,7 @@ RISK_PI_THINKING_LEVEL=low
 | 路径 | 职责 |
 | --- | --- |
 | `backend/app.py` | FastAPI 路由入口、请求校验、短事务与报告/导出/清理接口 |
-| `backend/models.py` | SQLAlchemy 数据模型（机构、指标、快照、观测、任务、函件与版本历史） |
+| `backend/models.py` | SQLAlchemy 数据模型（机构、指标、快照、观测、任务、报告与版本历史） |
 | `backend/risk_scans.py` | 全辖五维风险扫描、后台自动生成重点报告队列、归档取证封装 |
 | `backend/risk_letter.py` | 风险报告只读取证、底线与护栏校验、财务两位小数展示格式化 |
 | `backend/docx_export.py` | 零第三方依赖的标准银行公文 OOXML（`.docx`）排版生成器 |
@@ -181,7 +182,7 @@ RISK_PI_THINKING_LEVEL=low
 | `backend/mcp_server.py` | FastMCP 只读业务工具服务（stdio 子进程） |
 | `backend/smartq_followup.py` | 小 Q 追问自动改写与流式补查编排 |
 | `backend/code_tasks.py` / `sandbox/` | Docker 隔离沙箱自主 Python 分析与 Parquet 导出核验 |
-| `agent/` | TypeScript Pi Agent（风险归并、撰函、追问、代码分析、Model Tap） |
+| `agent/` | TypeScript Pi Agent（风险归并、报告撰写、追问、代码分析、Model Tap） |
 | `frontend/` | Vue 3 + TypeScript 单页工作台（总览、风险报告、折叠时间轴、历史管理） |
 | `scripts/` | 本地测试数据导入、大数据样例生成与外部只读视图导入脚本 |
 | `tests/` | 后端业务、QuickBI 协议桩、核验算子、Word 导出与清理回归测试 |
@@ -189,7 +190,7 @@ RISK_PI_THINKING_LEVEL=low
 ### 设计与规格文档
 
 - [系统架构说明](docs/architecture.md)
-- [风险提示函可扩展工具架构规格（v3.2）](docs/risk-letter-spec.md)
+- [风险报告可扩展工具架构规格（v3.2）](docs/risk-letter-spec.md)
 - [确定性核验层与 7 大算子规格说明书](docs/verification-layer-spec.md)
 - [第一梯队体验升级设计规格（自动报告 / 公文精修 / 时间轴折叠）](docs/tier1-upgrade-spec.md)
 - [QuickBI 内网身份层与 OLAP 取数配置说明](docs/quickbi-integration.md)
@@ -228,4 +229,4 @@ npm.cmd --prefix frontend run build
 
 - **权限与多租户**：当前默认绑定 `127.0.0.1` 用于单人/演示工作台；生产部署需配合行内统一认证网关与按身份隔离的归档库。
 - **内网实机联调**：QuickBI 合规票据免登与 `olapQueryParam` 表单协议已完成本地 HTTP 协议桩全链路验证，部署内网后需结合实际账号校验行级权限裁剪与宽表度量映射。
-- **后续演进方向**：流式实时思考轨迹推送（SSE）、公开银行风险报告语料库驱动的撰函评测基准，以及企业级持久化异步任务队列。
+- **后续演进方向**：流式实时思考轨迹推送（SSE）、公开银行风险报告语料库驱动的报告写作评测基准，以及企业级持久化异步任务队列。

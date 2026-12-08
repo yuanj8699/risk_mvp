@@ -1,6 +1,6 @@
-"""本地业务 API：导入、规则监测、证据保存、函件审核与模拟下发。
+"""本地业务 API：导入、规则监测、证据保存、报告审核与模拟下发。
 
-Pi 只负责选择辅助指标和分析证据；所有数据库写入及函件状态迁移由此处控制。
+Pi 只负责选择辅助指标和分析证据；所有数据库写入及报告状态迁移由此处控制。
 启动：python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
 """
 from __future__ import annotations
@@ -47,7 +47,7 @@ ModelType = TypeVar("ModelType", bound=Base)
 
 
 def hash_json(value: Any) -> str:
-    """按稳定键序计算摘要，用于运行去重及函件内容绑定。"""
+    """按稳定键序计算摘要，用于运行去重及报告内容绑定。"""
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
@@ -383,7 +383,7 @@ def create_run(data: RunPayload):
                                     headline=f"{len(item['evidence'])}项规则触发 · " + "、".join(types))
                     db.add(case)
                 case.analysis = {"mode": provider.mode, "status": "pending", "facts": [],
-                                 "hypotheses": [], "checks": [], "limitations": ["分析尚未完成，暂不可拟函。"]}
+                                 "hypotheses": [], "checks": [], "limitations": ["分析尚未完成，暂不可生成报告。"]}
             db.commit()
         catalog = search_indicators(limit=1000)["items"]
         mandatory = [r["indicator_id"] for r in context["rule_snapshot"] if r["enabled"]]
@@ -487,7 +487,7 @@ def render_letter(case: RiskCase) -> str:
 
 @app.post("/api/cases/{case_id}/draft")
 def draft_letter(case_id: str):
-    """每个事项只建立一份函件；重复请求返回已有草稿。"""
+    """每个事项只建立一份报告；重复请求返回已有草稿。"""
     with SessionLocal() as db:
         case = get_or_404(db, RiskCase, case_id)
         run = get_or_404(db, AnalysisRun, case.run_id)
@@ -498,7 +498,7 @@ def draft_letter(case_id: str):
         if existing:
             return letter_dict(existing)
         if get_or_404(db, AnalysisRun, case.run_id).status != "completed":
-            raise HTTPException(409, "任务分析尚未完成，不能生成函件")
+            raise HTTPException(409, "任务分析尚未完成，不能生成报告")
         evidence_hash = hash_json({"triggered": case.evidence, "queried": case.analysis.get("queried_evidence", [])})
         letter = Letter(case_id=case.id, content=render_letter(case), evidence_hash=evidence_hash, revision=1, status="draft")
         db.add(letter)
@@ -513,22 +513,22 @@ def draft_letter(case_id: str):
             db.rollback()
             letter = db.scalar(select(Letter).where(Letter.case_id == case_id))
             if not letter:
-                raise HTTPException(409, "函件正在创建，请稍后重试")
+                raise HTTPException(409, "报告正在创建，请稍后重试")
         return letter_dict(letter)
 
 
 def ensure_revision(letter: Letter, revision: int | None) -> None:
     if letter.revision != revision:
-        raise HTTPException(409, "函件版本已变化，请刷新后重试")
+        raise HTTPException(409, "报告版本已变化，请刷新后重试")
 
 
 def locked_letter(db: Session, letter_id: str) -> Letter:
-    """串行化同一函件的反馈写入与旧归档事件补建。仅在短写事务之初调用。"""
+    """串行化同一报告的反馈写入与旧归档事件补建。仅在短写事务之初调用。"""
     if db.get_bind().dialect.name == "sqlite":
         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
     letter = db.get(Letter, letter_id, with_for_update=True)
     if not letter:
-        raise HTTPException(404, "函件不存在")
+        raise HTTPException(404, "报告不存在")
     return letter
 
 
@@ -536,7 +536,7 @@ def history_version(db: Session, letter_id: str, revision: int) -> LetterHistory
     row = db.scalar(select(LetterHistory).where(LetterHistory.letter_id == letter_id,
                                                LetterHistory.revision == revision))
     if not row:
-        raise HTTPException(404, f"函件版本 v{revision} 不存在")
+        raise HTTPException(404, f"报告版本 v{revision} 不存在")
     return row
 
 
@@ -548,14 +548,14 @@ def write_revision(db: Session, letter: Letter, expected_revision: int, content:
                         .values(content=content, revision=revision, evidence_hash=evidence_hash,
                                 status="draft", approved_revision=None, approved_hash=None))
     if result.rowcount != 1:
-        raise HTTPException(409, "函件已下发或被其他操作修改")
+        raise HTTPException(409, "报告已下发或被其他操作修改")
     db.add(LetterHistory(letter_id=letter.id, revision=revision, content=content, evidence_hash=evidence_hash))
     get_or_404(db, RiskCase, letter.case_id).status = "draft"
     return revision
 
 
 def letter_content_hash(letter: Letter) -> str:
-    """审批与发送共用绑定口径：正文、证据摘要和收函事项。"""
+    """审批与发送共用绑定口径：正文、证据摘要和风险事项。"""
     return hash_json({
         "content": letter.content,
         "evidence": letter.evidence_hash,
@@ -573,7 +573,7 @@ def edit_letter(letter_id: str, data: EditPayload):
             raise HTTPException(409, "已模拟下发的版本不可修改")
         content = data.content.strip()
         if not content:
-            raise HTTPException(422, "函件内容不能为空")
+            raise HTTPException(422, "报告内容不能为空")
         before = letter.content
         revision = write_revision(db, letter, data.expected_revision, content, letter.evidence_hash)
         db.add(version_event(letter_id, revision, "manual_edit", before, content))
@@ -693,7 +693,7 @@ def letter_feedback(letter_id: str, data: FeedbackPayload):
         else:
             ev = db.get(LetterRevisionEvent, data.event_id)
             if not ev or ev.letter_id != letter_id or ev.source_type != "ai_rewrite":
-                raise HTTPException(404, "该函件的改写事件不存在")
+                raise HTTPException(404, "该报告的改写事件不存在")
             if data.apply and data.rating == "good":
                 ensure_revision(letter, data.expected_revision)
                 if ev.to_revision is not None or ev.from_revision != letter.revision:
@@ -741,7 +741,7 @@ def simulate_send(letter_id: str, data: RevisionPayload):
             return letter_dict(letter)
         content_hash = letter_content_hash(letter)
         if letter.status != "approved" or letter.approved_revision != letter.revision or letter.approved_hash != content_hash:
-            raise HTTPException(409, "须先审核通过当前函件版本")
+            raise HTTPException(409, "须先审核通过当前报告版本")
         receipt = {"id": f"SIM-{letter.id}-{letter.revision}", "channel": "simulation", "status": "simulated_sent", "created_at": timestamp(now())}
         result = db.execute(update(Letter).where(Letter.id == letter_id, Letter.revision == data.expected_revision, Letter.status == "approved", Letter.approved_hash == content_hash)
                             .values(status="simulated_sent", receipt=receipt))
@@ -750,7 +750,7 @@ def simulate_send(letter_id: str, data: RevisionPayload):
             db.refresh(letter)
             if letter.status == "simulated_sent":
                 return letter_dict(letter)
-            raise HTTPException(409, "函件状态已变化")
+            raise HTTPException(409, "报告状态已变化")
         get_or_404(db, RiskCase, letter.case_id).status = "simulated_sent"
         audit(db, "letter_simulated_send", letter_id, {"receipt_id": receipt["id"], "no_external_call": True})
         db.commit()
@@ -763,7 +763,7 @@ def download_letter(letter_id: str):
     with SessionLocal() as db:
         letter = get_or_404(db, Letter, letter_id)
         return Response(letter.content.encode("utf-8-sig"), media_type="text/plain; charset=utf-8",
-                        headers={"Content-Disposition": f'attachment; filename="risk-letter-{letter.id}-v{letter.revision}.txt"'})
+                        headers={"Content-Disposition": f'attachment; filename="risk-report-{letter.id}-v{letter.revision}.txt"'})
 
 
 @app.get("/api/letters/{letter_id}/download.docx", response_class=Response, responses={

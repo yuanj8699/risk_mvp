@@ -152,7 +152,7 @@ export default defineComponent({
         { title: '指标口径匹配' + (matched !== undefined ? '(' + matched + '项)' : ''), short: '匹配', state: matched ? 'done' : 'pending' },
         { title: scan.snapshot_id.startsWith('quickbi:') ? 'OLAP 取数' : '本地快照取数', short: '取数', state: v ? 'done' : 'pending' },
         { title: '源表口径校验', short: '校验', state: hasGaps ? 'warn' : v ? 'done' : 'pending' },
-        { title: '行社归并与出函', short: '归并', state: scan.status === 'completed' ? 'current' : 'pending' },
+        { title: '风险归并与报告生成', short: '归并', state: scan.status === 'completed' ? 'current' : 'pending' },
       ];
     });
     const hitDimensions = (s: ScanSociety) => [...new Set(s.issues.map(i =>
@@ -168,7 +168,7 @@ export default defineComponent({
         <button v-if="banner.action" type="button" :disabled="startingReports" @click="$emit('start-reports')">{{ banner.action }}</button>
         <progress v-if="progress?.status === 'running'" aria-label="风险报告生成进度" :value="progress.completed + progress.failed" :max="progress.total"></progress>
       </div>
-      <ol class="ov-stages" aria-label="风险提示函五阶段">
+      <ol class="ov-stages" aria-label="风险报告生成流程">
         <li v-for="(step, index) in steps" :key="index" :data-state="step.state">
           <component :is="index === 3 ? 'button' : 'span'" :type="index === 3 ? 'button' : undefined"
             :aria-expanded="index === 3 ? validationOpen : undefined" :aria-controls="index === 3 ? 'scan-validation' : undefined"

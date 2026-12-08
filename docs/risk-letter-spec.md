@@ -1,6 +1,6 @@
-# 行社《风险提示函》放权与可扩展工具化架构规范（v3.2）
+# 行社《风险报告》放权与可扩展工具化架构规范（v3.2）
 
-> **定稿说明**：本规范融合既有取数层（`data_fetcher.py` / `mcp_server.py`）与代码核验层（`verification_layer.py` 七大确定性算子），作为 `06 提示函撰写`（`draft_risk_letter`）重构的唯一业务与工程契约。
+> **定稿说明**：本规范融合既有取数层（`data_fetcher.py` / `mcp_server.py`）与代码核验层（`verification_layer.py` 七大确定性算子），作为 `06 风险报告撰写`（`draft_risk_letter`）重构的唯一业务与工程契约。
 
 ---
 
@@ -9,7 +9,7 @@
 1. **零重复造轮子**：不另建私有趋势/对标统计脚本，直接复用已验收的 `backend/verification_layer.py`（`run_verified_operator` 七大高精度 `Decimal` 算子 + 前置口径体检 + 后置恒等复核 + 实测/推演严格隔离）与 `backend/mcp_server.py` 只读 MCP 总线。
 2. **配置驱动规则、零代码扩展新维度**：将监管硬底线（`letter_regulatory_floors`）与良性防误报规则（`letter_caution_guards`）收口到 `backend/risk_hard_rules.json`，彻底移除 `backend/risk_letter.py` 中写死的 8 专题 `if/elif` 与 `agent/src/risk-letter.ts` 中写死 8 专题且未知即抛错的 `responseFor()`。
 3. **放权给模型自主研判，宿主严守底线护栏**：
-   - 起步仅向模型提供按本行社命中指标整理的简报（含全局通则及关联知识卡），模型通过专职只读 MCP 工具主动取数、核查底线、运行确定性算子，最后自主聚类成 **`1～4` 段风险**与 **`1～5` 条定制整改建议**提交；
+   - 起步仅向模型提供按本行社命中指标整理的简报（含全局通则及关联知识卡），模型通过专职只读 MCP 工具主动取数、核查底线、运行确定性算子，最后自主聚类成 **`1～4` 段风险**与 **与风险段逐项对应的整改建议**提交；
    - 宿主与工具双端严守 5 条铁律：**先查后引（Read-Before-Cite）**、**P0 底线零漏报**、**实测与推演隔离**、**良性防误报约束**、**公文洁净度红线**。
 4. **打通本地快照与 QuickBI 归档回放**：提供 `fetched_from_scan_archive(db, run)`，从当次扫描已归档的 82 家 `RiskCase.evidence` 重建标准 `fetched` 结构，使本地测试库与内网 QuickBI 扫描任务都能一致复用 7 大核验算子。
 
@@ -56,13 +56,13 @@
 ### 3.2 Pi Agent 终稿提交工具（`submit_risk_letter`）
 
 - **弹性结构**：
-  - `title`：`关于{行社全称}{期次}经营与风险情况的风险提示函`
-  - `recipient`：`{行社全称}：`
-  - `opening`：直击核心痛点的导语（1 段）
-  - `overview`：基本经营盘定调（资产/贷款/存款及增幅，缺数时可为空）
+  - `title`：`{行社全称}{期次}风险报告`
+  - `recipient`：分析对象的机构全称
+  - `opening`：本期主要风险概述（1 段）
+  - `overview`：经营概况（资产/贷款/存款及增幅，缺数时可为空）
   - `risk_sections`：**`1～4` 段**（模型自主聚类、排序、动态拟题，每项含 `heading`, `body`, `evidence_ids`）
-  - `suggestions`：**`1～5` 条**（紧扣上文痛点的定制整改举措，每项含 `heading`, `body`，**不强制与 `risk_sections` 数量 1:1 相等**）
-  - `closing_requirement`：主要负责人牵头建账、15 个工作日内书面报送风险管理部的闭环要求
+  - `suggestions`：与 `risk_sections` 逐段对应的整改举措，每项含 `heading`、`body`
+  - `closing_requirement`：后续跟踪安排，载明牵头责任、台账及报告送达后 15 个工作日内向风险管理部书面反馈的要求
   - `appendix_evidence_ids`：**`1～18` 项**真实实测观测 ID（由宿主渲染为干净 Markdown 附表）
 
 ---
@@ -71,7 +71,7 @@
 
 1. **先查后引（Read-Before-Cite）**：`risk_sections[*].evidence_ids` 与 `appendix_evidence_ids` 中的每一项必须同时满足：① 属于本行社有效观测白名单；② 必须是本轮调用工具实际读取到的观测 ID（含起步简报中的 `business_overview`）。
 2. **P0 底线零漏报**：`mandatory_p0_clues` 中每一项的 `evidence_id` 必须至少出现在 `risk_sections` 任意一段的 `evidence_ids` 中（不限制放在第几段、如何与其他风险合并）。
-3. **实测与推演严格隔离**：`stress_test` 产出的 `result_type="simulated"` 数值绝不得进入 `appendix_evidence_ids`；正文若引用情景测算结果，必须显式说明假设前提，严禁冒充当期实测值。
+3. **实测与推演严格隔离**：`stress_test` 产出的 `result_type="simulated"` 数值绝不得进入 `appendix_evidence_ids`；正式报告只呈现实测与经核验的指标变化。
 4. **公文洁净度红线**：正文所有字段严禁包含 32 位十六进制哈希、`TEST_METRIC_*`、内部字段名、`（测试草稿）`、`成因分析：`、`核查建议：`、`证据：`、`原始指标记录：`、`待核】`、换行符或 `|<>` 控制字符。
 5. **离线 `demo` 去硬编码**：彻底删除 `responseFor()` 中的 8 专题 `switch` 和 `throw Error('未识别的风险专题')`。离线 `demo` 模式同样按真实工具顺序调用 `check_risk_rules` → `fetch_org_metrics` → `run_verified_operator` → `submit_risk_letter`，并基于返回的维度名、线索说明、指标实测值及知识库 `check_suggestion` 动态拼装风险段与建议，确保新增任意未知风险维度均不崩溃。
 
@@ -79,11 +79,11 @@
 
 ## 五、运行预算、前端交互与验收要求
 
-- **运行预算**：单行社撰函默认 `maxRequests: 10`、`maxTools: 16`、`timeoutMs: 120000`（受环境变量覆盖）、思考模式下 `maxTokens: 8000`（受模型上限约束）。
-- **执行轨迹**：`06 提示函撰写 · {行社名}` 完整记录每一轮思考链及 `check_risk_rules` / `fetch_org_metrics` / `run_verified_operator` / `submit_risk_letter` 工具调用参数、耗时与引用证据。
-- **前端快捷跳转**：在「报告草稿」页头（草稿存在且有撰函轨迹时）提供 **「查看撰函轨迹」** 按钮，点击直接切到「执行轨迹」并选中 `letter:{org_id}`。
+- **运行预算**：单行社报告撰写默认 `maxRequests: 10`、`maxTools: 16`、`timeoutMs: 120000`（受环境变量覆盖）、思考模式下 `maxTokens: 8000`（受模型上限约束）。
+- **执行轨迹**：`06 风险报告撰写 · {行社名}` 完整记录每一轮思考链及 `check_risk_rules` / `fetch_org_metrics` / `run_verified_operator` / `submit_risk_letter` 工具调用参数、耗时与引用证据。
+- **执行轨迹查询**：在工作台的执行轨迹中按行社查看对应报告的生成记录。
 - **验收测试**：
-  1. 弹性段数自由成立（验证 `risk_sections` 与 `suggestions` 数量可以不同）；
+  1. 风险内容按实测情况归为 1～4 段，每段对应一条整改建议；
   2. 未查先引被拦截、P0 底线漏报被拦截、禁用词/哈希被拦截；
   3. 模拟新增未知风险维度（如 `liquidity_risk` / `rural_micro_positioning`）在 `demo` 与 `model` 契约下均正常运行不抛错；
   4. MCP 工具 `run_verified_operator` 完整复用 `verification_layer.py` 且不破坏既有 `test_services.py` 等全部回归测试。

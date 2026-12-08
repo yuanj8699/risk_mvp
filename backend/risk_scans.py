@@ -62,7 +62,7 @@ def _auto_report_limit():
 
 
 def select_auto_report_targets(cases):
-    """用撰函口径统计有效线索；先选底线集中者，再依次降低入选门槛。"""
+    """用报告生成口径统计有效线索；先选底线集中者，再依次降低入选门槛。"""
     limit = _auto_report_limit()
     if not limit:
         return []
@@ -102,7 +102,7 @@ def _store_progress(run, rule, items, started_at=None):
 
 
 def _plan_reports(db, run, targets, *, enabled, retry_failed_only=True):
-    """合并实际函件版本，既有定稿不进入重生成队列；失败的重生成仍可补跑。"""
+    """合并实际报告版本，既有定稿不进入重生成队列；失败的重生成仍可补跑。"""
     limit = _auto_report_limit() if enabled else 0
     rule = "未启用自动生成" if not limit else "未命中底线或有效扫描信号"
     if targets:
@@ -321,7 +321,7 @@ def run_letter_verified_operator(db, run, case, operator, params, focus_current_
     if operator not in LETTER_ALLOWED_OPERATORS:
         raise ServiceError("INVALID_ARGUMENT", "单家行社正式风险报告仅开放 consecutive_trend（多期趋势）与 benchmark_deviation（全辖对标）两类核验算子；全辖宏观或筛查类算子不用于单家公文。")
     if params.get("org_ids") is not None:
-        raise ServiceError("INVALID_ARGUMENT", "撰函核验固定使用扫描全体行社，请移除 org_ids，通过 focus_current_org 聚焦结果")
+        raise ServiceError("INVALID_ARGUMENT", "报告核验固定使用扫描全体行社，请移除 org_ids，通过 focus_current_org 聚焦结果")
     fetched = fetched_from_scan_archive(db, run)
     result = verification_layer.run_verified_operator(
         fetched, INDICATORS, operator, params, validation=run.selection["risk_scan_result"]["validation_summary"])
@@ -701,7 +701,7 @@ def _generate_report(sessions, run_id, org_id, regenerate, *, automatic=False):
         if existing and not regenerate and not automatic:
             return existing
         if letter and regenerate and letter.status != "draft":
-            raise HTTPException(409, "仅可重新生成草稿状态的函件")
+            raise HTTPException(409, "仅可重新生成草稿状态的报告")
         # 模型通过 MCP 独立取证；复制旧归档的快照身份后释放读连接。
         db.expunge(case)
         case.analysis = {"snapshot_id": run.snapshot_id, **case.analysis}
@@ -711,7 +711,7 @@ def _generate_report(sessions, run_id, org_id, regenerate, *, automatic=False):
         return existing
     clues = evaluate_letter_rules(case)
     if not (clues["mandatory_p0_clues"] or clues["scan_signals"]):
-        raise HTTPException(409, "该行社本次没有触发撰函的底线或有效扫描信号")
+        raise HTTPException(409, "该行社本次没有触发报告生成的底线或有效扫描信号")
     try:
         content, diagnostics = compose_risk_letter_with_trace(case)
     except AnalysisError as exc:
@@ -728,7 +728,7 @@ def _generate_report(sessions, run_id, org_id, regenerate, *, automatic=False):
                 failures = {**result.get("letter_failures", {}), org_id: failure_record}
                 run.selection = {**run.selection, "risk_scan_result": {**result, "letter_failures": failures}}
         except Exception as storage_error:
-            # 诊断写入是独立事务，失败时仍需向调用方返回原撰函错误。
+            # 诊断写入是独立事务，失败时仍需向调用方返回原报告生成错误。
             logger.warning("风险报告失败记录写入失败 run_id=%s org_id=%s error_type=%s",
                            run_id, org_id, type(storage_error).__name__)
         raise HTTPException(502, str(exc)) from exc
@@ -739,7 +739,7 @@ def _generate_report(sessions, run_id, org_id, regenerate, *, automatic=False):
         letter = db.scalar(select(Letter).where(Letter.case_id == case.id).with_for_update())
         if existing:
             if not letter or letter.status != "draft" or letter.revision != existing["revision"]:
-                raise HTTPException(409, "函件状态或版本已变化，请刷新后重试")
+                raise HTTPException(409, "报告状态或版本已变化，请刷新后重试")
             letter.content, letter.evidence_hash = content, evidence_hash
             letter.revision += 1
         elif letter:

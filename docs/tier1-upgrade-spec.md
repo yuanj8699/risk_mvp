@@ -66,7 +66,7 @@ flowchart LR
 ### 1.5 关键工程防坑与并发护栏（必须落实）
 
 1. **进程内互斥锁（防后台队列与手动点击撞车）**：按 `(run_id, org_id)` 维护轻量锁，同一行社正在后台自动生成时，若用户在前端手动点击同一家生成，返回 `409 正在自动生成该行社风险报告，请稍候`，不重复烧大模型 Token。
-2. **SQLite 并发写保护**：SQLite 下后台撰函并发度限定为 **`2`**（PostgreSQL 下为 **`4`**），开启 SQLite `PRAGMA journal_mode=WAL` 与 `busy_timeout=15000`，写入 `Letter` / `run.selection` 采用独立短事务，避免 `database is locked`。
+2. **SQLite 并发写保护**：SQLite 下后台报告生成并发度限定为 **`2`**（PostgreSQL 下为 **`4`**），开启 SQLite `PRAGMA journal_mode=WAL` 与 `busy_timeout=15000`，写入 `Letter` / `run.selection` 采用独立短事务，避免 `database is locked`。
 3. **MCP 累计读取配额适配**：单个行社多步工具链撰写平均消耗 `6～12` 次只读 MCP 调用，自动生成 8 家 + 后续人工抽查会接近默认 `200` 次配额；将 `risk_scan` 任务的默认 `RISK_QUERY_MAX_REQUESTS` 下限提升至 **`600`**（允许环境变量显式覆盖），防止自动生成中途触发 `QUERY_BUDGET_EXCEEDED`。
 4. **单测隔离防后台泄漏**：`ScanInput` 新增可选字段 `auto_generate_reports: bool = True`；且后台工作线程捕获 `SessionLocal` 引用并在 `engine` 已释放或任务已删除时静默退出，确保 `pytest` 临时库销毁零异常。
 5. **补跑/重试接口**：新增 **`POST /api/risk-scans/{run_id}/auto-reports`**（可选 `retry_failed_only: bool = True`），支持对失败项一键重试，也支持对昨天已跑完的旧扫描一键触发重点高风险报告批量自动生成。
@@ -101,14 +101,14 @@ flowchart LR
 
 ### 2.2 在线微调修订 + 审核定稿（100% 复用既有后端 API）
 
-后端 `backend/app.py` 已经完整实现了带乐观锁与审计日志的函件生命周期接口，前端直接接入即可：
+后端 `backend/app.py` 已经完整实现了带乐观锁与审计日志的报告生命周期接口，前端直接接入即可：
 - **`PATCH /api/letters/{letter_id}`**（已存在）：传入 `{content, expected_revision}`，保存人工微调后的正文、版本号递增至 `v(N+1)`、写入 `LetterHistory`、原审批状态按合规规则自动失效退回待审；
 - **`POST /api/letters/{letter_id}/approve`**（已存在）：传入 `{expected_revision}`，审核定稿（`status = "approved"`），同时锁定防止被「重新生成」意外覆盖。
 
 **前端「风险报告」页交互设计（保持 TDesign 极简风格）**：
 - 页头元信息：`{行社全称} · 版本 v{revision} · {草稿待审 | 已审核定稿}`；
 - 操作区按钮（按状态克制呈现，不堆砌）：
-  - **浏览态**：`查看撰函轨迹`（有轨迹时） | `编辑修订` | `重新生成`（仅草稿态启用） | `审核定稿`（仅草稿态启用） | **`导出 Word`**（主按钮） | `导出 Markdown`（次级下拉/文字链）；
+  - **浏览态**：`查看报告轨迹`（有轨迹时） | `编辑修订` | `重新生成`（仅草稿态启用） | `审核定稿`（仅草稿态启用） | **`导出 Word`**（主按钮） | `导出 Markdown`（次级下拉/文字链）；
   - **编辑态**：将 `.rd-document` 切为等宽阅读区 `<textarea>`（预填完整正文，保留公文段落与附表），页头切换为 `保存新版本`（调用 `PATCH /api/letters/{id}`）与 `取消编辑`；若遇并发版本冲突（409），清晰提示刷新读取最新版。
 
 ### 2.3 一键导出标准银行公文 Word（`.docx`）
@@ -117,13 +117,13 @@ flowchart LR
   - 当前 `.venv` 未安装 `python-docx`；为避免内网离线部署新增外部依赖包，新建 **`backend/docx_export.py`**，使用 Python 标准库 **`zipfile` + `xml.etree.ElementTree`** 直接构建符合 ECMA-376 OpenXML 规范的标准 `.docx` 字节流（约 150～200 行纯 Python，Microsoft Word 与 WPS 均可无警告打开）。
 - **新增接口**：`GET /api/letters/{letter_id}/download.docx`
   - 返回 `application/vnd.openxmlformats-officedocument.wordprocessingml.document`，文件名 UTF-8 URL 编码为 `{行社名}风险报告-v{revision}.docx`。
-- **公文版式规范（对照 GB/T 9704 与省联社正式函件样式）**：
+- **风险报告版式规范**：
   - **纸张与页边距**：A4 纵向（`210mm × 297mm`），上 `37mm`、下 `35mm`、左 `28mm`、右 `26mm`；
   - **主标题**：居中、二号（22pt）加粗、方正小标宋简体（回退黑体/微软雅黑），标题段后带深蓝/暗红细分隔线；
-  - **主送行**（`XX农商银行：`）：左顶格、三号（16pt）仿宋加粗；
+  - **分析对象**（`分析对象：XX农商银行`）：左顶格、三号（16pt）仿宋加粗；
   - **一级标题**（`一、……`、`二、……`、`附表：……`）：首行缩进 2 字符、三号黑体；
   - **正文段落**：首行缩进 2 字符（`firstLineChars="200"`）、三号仿宋_GB2312（回退仿宋）、固定行距 `28pt`；段落开头的 `（一）小标题。` 自动加粗，正文常规；
-  - **落款**：`特此函告。` 首行缩进 2 字符；`风险管理部` 与日期右对齐；
+  - **编制信息**：列明风险管理部和编制日期；
   - **附表**：标准实线边框表格，表头浅灰底色（`#F1F5F9`）加粗居中，数值与排名列右对齐/居中，指标名称列左对齐，单元格带舒适内边距，避免跨页断行（设置 `cantSplit` 与表头重复 `tblHeader`）。
 
 ---
@@ -132,7 +132,7 @@ flowchart LR
 
 ### 3.1 时间轴空闲间隙自动折叠算法（纯前端确定性计算，`frontend/src/trace-panel.ts`）
 
-解决 `时长` 视图下“昨天 15:39 扫描 + 17:21 撰函拉出 `0 – 6,123s` 大段空白断点”的问题：
+解决 `时长` 视图下“昨天 15:39 扫描 + 17:21 生成报告拉出 `0 – 6,123s` 大段空白断点”的问题：
 
 1. **活跃区间归并**：
    - 提取全部有有效 `started_at` 的事件区间 `[start_i, end_i]`（`end_i = start_i + max(0, duration_ms)`），按 `start_i` 排序并合并重叠或相邻间隔 **`<= 15,000 ms`（15 秒）** 的区间，得到若干互不相交的活跃段 `S_1, S_2, ..., S_k`；
@@ -170,7 +170,7 @@ flowchart LR
 
 ### 拟涉及改动文件
 - **后端**：
-  - `backend/risk_scans.py`：重点高风险自动筛选、后台自动撰函线程池 + `(run_id, org_id)` 互斥锁 + `auto_reports` 进度维护、`POST /api/risk-scans/{run_id}/auto-reports`、`DELETE /api/risk-scans/{run_id}`、`POST /api/risk-scans/cleanup-failed`；
+  - `backend/risk_scans.py`：重点高风险自动筛选、后台自动生成报告的线程池 + `(run_id, org_id)` 互斥锁 + `auto_reports` 进度维护、`POST /api/risk-scans/{run_id}/auto-reports`、`DELETE /api/risk-scans/{run_id}`、`POST /api/risk-scans/cleanup-failed`；
   - `backend/risk_letter.py`：两位小数正式展示格式化 `format_formal_display`、正文超长小数百分比/百分点安全归一化、附表格式化；
   - `backend/docx_export.py`（新建）& `backend/app.py`：纯标准库 OOXML `.docx` 生成器 + `GET /api/letters/{letter_id}/download.docx` + 通用任务安全删除路由 + SQLite WAL/`busy_timeout`；
   - `backend/query_budget.py`：`risk_scan` 任务默认读取配额提升至 `600`（仍可环境变量覆写）；
@@ -189,7 +189,7 @@ flowchart LR
 - [ ] **AC-1 全自动闭环**：发起全辖扫描完成后无需点击，后台自动按 `≥3 项 P0`（上限 8 家）依次生成重点高风险行社风险报告；前端实时轮询更新进度并在总览与轨迹中立即可见；同 `(run_id, org_id)` 并发手动点击被互斥拦截；
 - [ ] **AC-2 两位小数精度**：底层观测与 `verification_layer.py` 全精度不受影响；正式风险报告正文与附表的比率/百分点统一保留 2 位小数（不误伤日期/编号/极小非零值）；
 - [ ] **AC-3 在线修订与定稿**：在「风险报告」页可在线编辑保存 `v(N+1)`（写入 `LetterHistory`），可点「审核定稿」锁定版本并阻止覆盖；
-- [ ] **AC-4 标准 Word 导出**：`GET /api/letters/{id}/download.docx` 返回合法 OOXML ZIP（含标题、主送、缩进正文、右对齐落款及真实 Word 附表 XML），用 Python `zipfile` + XML 解析验真无错；
+- [ ] **AC-4 标准 Word 导出**：`GET /api/letters/{id}/download.docx` 返回合法 OOXML ZIP（含标题、分析对象、分节正文、编制信息及真实 Word 附表 XML），用 Python `zipfile` + XML 解析验真无错；
 - [ ] **AC-5 时间轴折叠断点**：多段跨小时轨迹在默认「时长 + 折叠空闲」下不再出现大片空白挤压，活跃段清晰可读，且支持切换回「真实跨度」；
 - [ ] **AC-6 历史辨识度与安全清理**：左侧清晰区分同日多条扫描；一键清理失败任务与单条删除生效，且严格拦截运行中或含已定稿/已下发报告的任务（409）；
 - [ ] **AC-7 零回归 + 线上实测**：Agent 全部 Node 测试、前端 `typecheck/build`、Python `.venv` 全量回归全部通过；实机用线上 DeepSeek V4.1 Flash 验证自动队列生成、两位小数成函、`.docx` 导出与浏览器 UI 验收。

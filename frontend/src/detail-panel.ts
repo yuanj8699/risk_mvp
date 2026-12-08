@@ -1,4 +1,4 @@
-﻿/** 行社归档与提示函。证据定位和文档导出均使用选中行社的后端归档。 */
+﻿/** 行社归档与风险报告。证据定位和文档导出均使用选中行社的后端归档。 */
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, type PropType } from 'vue';
 import { Button as TButton } from 'tdesign-vue-next/es/button';
 import ChevronRightIcon from 'tdesign-icons-vue-next/esm/components/chevron-right';
@@ -31,7 +31,7 @@ interface SocietyCase { evidence: Observation[]; letter: Letter | null; letter_e
 type Turn = ReturnType<typeof useConversation>['turns']['value'][number];
 
 interface SourceText { line: string; start: number }
-type DocumentBlock = (SourceText & { kind: 'title' | 'heading' | 'recipient' | 'signature' | 'paragraph' })
+type DocumentBlock = (SourceText & { kind: 'title' | 'heading' | 'metadata' | 'recipient' | 'signature' | 'paragraph' })
   | { kind: 'table'; line: string; header: SourceText[]; rows: SourceText[][] };
 
 function documentLines(content: string): DocumentBlock[] {
@@ -60,8 +60,10 @@ function documentLines(content: string): DocumentBlock[] {
         line: lines.slice(header, index + 1).map(row => row.line).join('\n') });
       continue;
     }
-    const kind = !blocks.length ? 'title' : blocks.length === 1 && line.endsWith('：') ? 'recipient'
-      : /^(?:[一二]、|附表：)/.test(line) ? 'heading'
+    const kind = !blocks.length ? 'title'
+      : /^(?:分析对象|编制部门|报告日期)：/.test(line) ? 'metadata'
+      : /^(?:[一二三四]、|附表：)/.test(line) ? 'heading'
+      : blocks.length === 1 && line.endsWith('：') ? 'recipient'
       : /^(?:特此函告。|风险管理部|\d{4}年\d{1,2}月\d{1,2}日)$/.test(line) ? 'signature' : 'paragraph';
     blocks.push({ kind, line, start });
   }
@@ -397,7 +399,7 @@ export const SocietyPanel = defineComponent({
             :selection="rewriteSelection" :edit-dirty="editDirty" @clear-selection="rewriteSelection=null"
             @letter="applyPanelLetter" @close="panelOpen=false"/>
           </div>
-          <p v-else-if="record && !background" class="rd-empty">{{ record.letter_eligible ? '该行社尚无风险报告，可根据本期观测生成。' : '该行社本期未触发撰函底线或有效扫描信号。' }}</p>
+          <p v-else-if="record && !background" class="rd-empty">{{ record.letter_eligible ? '该行社尚无风险报告，可根据本期观测生成。' : '该行社本期未触发底线规则，也没有有效扫描信号。' }}</p>
         </template>
         <template v-else>
           <p v-if="society.data_incomplete" class="rd-data-note">部分直接判断指标缺数或尚待接入。</p>

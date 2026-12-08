@@ -1,4 +1,4 @@
-"""按单家行社归档观测提供只读取证、规则研判和正式提示函的宿主复核。"""
+"""按单家行社归档观测提供只读取证、规则研判和正式风险报告的宿主复核。"""
 from calendar import monthrange
 from collections import defaultdict
 from datetime import date
@@ -15,6 +15,7 @@ FORBIDDEN = re.compile(
     r'[\r\n<>|]|[0-9a-f]{32}|[a-z]+_[a-z0-9_]+|TEST_METRIC_|'
     r'(?<![a-z])(?:rank|population|value|indicator|rows|evidence|usable|operator|params|snapshot)(?![a-z])|'
     r'（测试草稿）|(?:成因分析|核查建议|证据|原始指标记录)[：:]|待核】', re.I)
+LETTER_SALUTATION = re.compile(r'你行|贵行|你社|贵社|本函|特此函告')
 SPECULATIVE_PROSE = re.compile(
     r'(?:情景|压力)测算|假设情景|情景推演|压力情景|模拟推演|不构成实测(?:结果)?|仅为假设|并非实际观测|'
     r'在[^。；，]{0,24}假设下|假定[^。；，]{0,20}(?:维持不变|保持不变|增加|上升|下降)')
@@ -155,7 +156,7 @@ def _dimension_title(ident, hint=None):
 
 
 def _card_fields(spec):
-    """保持知识卡原文，关联指标名称供撰函时定向补查。"""
+    """保持知识卡原文，关联指标名称供撰写报告时定向补查。"""
     return {key: spec.get(key, [] if key == 'related_indicators' else '')
             for key in ('definition', 'calculation', 'risk_and_transmission', 'related_indicators',
                         'core_standards', 'scope_boundaries', 'bank_calculation')}
@@ -407,7 +408,7 @@ def validate_letter(brief, letter, read_evidence_ids, cautions=()):
 
     def require(condition, message):
         if not condition:
-            raise AnalysisError('风险提示函：' + message)
+            raise AnalysisError('风险报告：' + message)
 
     def fields(obj, names):
         require(isinstance(obj, dict) and set(obj) == set(names.split()), '结构字段不符：' + names)
@@ -416,7 +417,8 @@ def validate_letter(brief, letter, read_evidence_ids, cautions=()):
         require(isinstance(value, str), f'{field} 正文须为字符串')
         if (not empty and not value.strip()) or FORBIDDEN.search(value):
             issues.append(f'{field} 正文为空或包含内部标记、哈希或排版控制字符')
-        for pattern, reason in ((STAT_JARGON, '请使用客观数据与源表排名。'),
+        for pattern, reason in ((LETTER_SALUTATION, '请用机构名称或第三人称描述报告事项。'),
+                                (STAT_JARGON, '请使用客观数据与源表排名。'),
                                 (SPECULATIVE_PROSE, '正文不得包含情景/压力测算或假设推演口径。'),
                                 (FACT_SECTION_INFERENCE, '风险现状段仅客观陈述数据与发展趋势，不得包含推断或核查口径。')):
             if pattern is FACT_SECTION_INFERENCE and not fact_only:
@@ -448,9 +450,9 @@ def validate_letter(brief, letter, read_evidence_ids, cautions=()):
     for key in ('title', 'recipient', 'opening', 'overview', 'closing_requirement'):
         text(letter[key], key, key == 'overview' and not brief['business_overview'],
              fact_only=key in ('opening', 'overview'))
-    if (letter['title'] != f"关于{brief['org_name']}{brief['period_label']}经营与风险情况的风险提示函"
-            or letter['recipient'] != brief['org_name'] + '：'):
-        issues.append('标题、主送机构或期次不符')
+    if (letter['title'] != f"{brief['org_name']}{brief['period_label']}风险报告"
+            or letter['recipient'] != brief['org_name']):
+        issues.append('标题、分析对象或期次不符')
     sections, suggestions = letter['risk_sections'], letter['suggestions']
     require(isinstance(sections, list), '风险段须为1至4段')
     require(isinstance(suggestions, list), '整改建议须与风险段一一对应（建议须为列表）')
@@ -478,27 +480,25 @@ def validate_letter(brief, letter, read_evidence_ids, cautions=()):
     refs(appendix, 'appendix_evidence_ids')
 
     if len(issues) == 1:
-        raise AnalysisError('风险提示函：' + issues[0])
+        raise AnalysisError('风险报告：' + issues[0])
     if issues:
         details = '\n'.join(f'{i}. {issue}' for i, issue in enumerate(issues, 1))
-        raise AnalysisError(f'风险提示函：提交未通过，共发现 {len(issues)} 项问题，请一次全部修正后再提交：\n'
+        raise AnalysisError(f'风险报告：提交未通过，共发现 {len(issues)} 项问题，请一次全部修正后再提交：\n'
                             f'{details}\n（若缺实查引用请先补调 fetch_org_metrics；修正时请保留已覆盖的 P0 底线。）')
 
 
 def _render(brief, structured, rows):
-    parts = [structured[key] for key in ('title', 'recipient', 'opening')]
-    parts.append('一、值得关注的主要风险与指标表现')
+    parts = [structured['title'], f"分析对象：{structured['recipient']}", '一、风险概况', structured['opening']]
     if structured['overview']:
         parts.append(structured['overview'])
-    for key in ('risk_sections', 'suggestions'):
-        if key == 'suggestions':
-            parts.append('二、风险防范与整改工作建议')
+    for key, section_title in (('risk_sections', '二、主要风险与指标表现'), ('suggestions', '三、风险防范与整改建议')):
+        parts.append(section_title)
         for index, item in enumerate(structured[key]):
             heading = NUMBERING_PREFIX.sub('', item['heading']).rstrip('。')
             parts.append(f"（{NUMERALS[index]}）{heading}。{item['body']}")
     closing = NUMBERING_PREFIX.sub('', structured['closing_requirement'])
-    parts.extend([closing, '特此函告。',
-                  '风险管理部\n' + brief['issue_date'], '附表：主要监测指标实测情况一览表'])
+    parts.extend(['四、后续跟踪安排', closing, '编制部门：风险管理部', f"报告日期：{brief['issue_date']}",
+                  '附表：主要监测指标实测情况一览表'])
     table = ['| 监测指标 | 本期实测 | 全辖排名 | 数据日期 |', '| --- | --- | --- | --- |']
     displays = {ref: format_formal_display(row['value'], row['unit'], row['value_display'])
                 for ref, row in rows.items()}
@@ -537,7 +537,7 @@ def compose_risk_letter_with_trace(case) -> tuple[str, dict]:
     current, observed = _archive_metrics(case)
     rules = _rules_for_case(case, current)
     if not (rules['mandatory_p0_clues'] or rules['scan_signals']):
-        raise AnalysisError('当期有效观测未达到突出风险条件，不生成提示函。')
+        raise AnalysisError('当期有效观测未达到突出风险条件，不生成风险报告。')
     brief = _brief(case, current, observed, rules)
     result = provider.draft_risk_letter(brief)
     try:

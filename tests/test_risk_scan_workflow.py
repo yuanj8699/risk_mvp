@@ -1,7 +1,10 @@
 """全辖扫描的业务口径与真实导入测试库端到端回归。"""
+from io import BytesIO
 from pathlib import Path
 import re
 import sqlite3
+from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 
 import pytest
 
@@ -100,10 +103,10 @@ def test_letter_rules_and_citations_use_only_observed_facts():
 
     section = {"heading": "拨备水平偏低", "body": "拨备覆盖率为149.99%。", "evidence_ids": ["provision"]}
     advice = {"heading": "落实拨备补提", "body": "测算拨备缺口并明确补提时点。"}
-    letter = {"title": f"关于{brief['org_name']}{brief['period_label']}经营与风险情况的风险提示函",
-              "recipient": brief["org_name"] + "：", "opening": "请关注拨备水平。", "overview": "",
+    letter = {"title": f"{brief['org_name']}{brief['period_label']}风险报告",
+              "recipient": brief["org_name"], "opening": "拨备覆盖率低于参考线。", "overview": "",
               "risk_sections": [section], "suggestions": [advice],
-              "closing_requirement": "请主要负责人牵头建账，15个工作日内书面报送风险管理部。",
+              "closing_requirement": "主要负责人牵头建账，报告送达后15个工作日内书面报送风险管理部。",
               "appendix_evidence_ids": ["provision"]}
     read = ["provision", "profit"]
     assert "| 拨备覆盖率 | 149.99% |" in render_structured_letter(case, letter, read)
@@ -119,20 +122,21 @@ def test_letter_renders_aligned_suggestions_and_unnumbered_closing():
     from backend.risk_letter import _render
 
     headings = ["（一） 核实余额", "2. 测算缺口", "(3) 落实责任", "1.5%预警线"]
-    letter = {"title": "风险提示函", "recipient": "甲行：", "opening": "请关注以下事项。", "overview": "",
+    letter = {"title": "甲行风险报告", "recipient": "甲行", "opening": "本期指标有四项风险。", "overview": "",
               "risk_sections": [{"heading": f"{i + 1}. 风险事项{i + 1}", "body": "存在风险。"} for i in range(4)],
               "suggestions": [{"heading": heading, "body": "按月复核。"} for heading in headings],
-              "closing_requirement": "（一）请按期报送。", "appendix_evidence_ids": []}
+              "closing_requirement": "（一）整改进度按期报送。", "appendix_evidence_ids": []}
 
     paragraphs = _render({"issue_date": "2026年9月30日"}, letter, {}).split("\n\n")
-    start = paragraphs.index("一、值得关注的主要风险与指标表现") + 1
-    assert paragraphs[start:paragraphs.index("特此函告。")] == [
+    assert paragraphs[:4] == ["甲行风险报告", "分析对象：甲行", "一、风险概况", "本期指标有四项风险。"]
+    start = paragraphs.index("二、主要风险与指标表现") + 1
+    assert paragraphs[start:paragraphs.index("编制部门：风险管理部")] == [
         "（一）风险事项1。存在风险。", "（二）风险事项2。存在风险。",
         "（三）风险事项3。存在风险。", "（四）风险事项4。存在风险。",
-        "二、风险防范与整改工作建议",
+        "三、风险防范与整改建议",
         "（一）核实余额。按月复核。", "（二）测算缺口。按月复核。",
         "（三）落实责任。按月复核。", "（四）1.50%预警线。按月复核。",
-        "请按期报送。",
+        "四、后续跟踪安排", "整改进度按期报送。",
     ]
 
 
@@ -236,14 +240,21 @@ def test_real_82_society_scan_and_follow_up(api, tmp_path, monkeypatch):
         assert not re.search(r'[0-9a-fA-F]{32}|TEST_METRIC_|成因分析：|核查建议：|证据：|原始指标记录：|待核】', letter)
     assert '资金业务' not in content and '净利润下滑' not in other
     assert '补提安排' not in other and '逐笔处置存量资金不良' not in content
-    assert "风险提示函" in content.splitlines()[0]
-    for required in ("一、值得关注的主要风险与指标表现", "二、风险防范与整改工作建议", "特此函告。",
+    assert content.splitlines()[0] == "鹿城农商银行2026年9月末风险报告"
+    for required in ("分析对象：鹿城农商银行", "一、风险概况", "二、主要风险与指标表现", "三、风险防范与整改建议", "四、后续跟踪安排",
                      "15个工作日内", "| 监测指标 | 本期实测 | 全辖排名 | 数据日期 |"):
         assert required in content
-    for forbidden in (chosen["issues"][0]["evidence_ids"][0], "成因分析：", "核查建议：", "证据：", "原始指标记录：",
+    for forbidden in ("特此函告", "本函", "你行", "贵行", chosen["issues"][0]["evidence_ids"][0], "成因分析：", "核查建议：", "证据：", "原始指标记录：",
                       "（测试草稿）", "TEST_METRIC_", "待核】"):
         assert forbidden not in content
     assert not re.search(r"[0-9a-fA-F]{32}", content)
+    download = api.get(f"/api/letters/{draft['id']}/download.docx")
+    assert download.status_code == 200
+    with ZipFile(BytesIO(download.content)) as docx:
+        body = ET.fromstring(docx.read("word/document.xml")).find("{*}body")
+    paragraphs = ["".join(p.itertext()) for p in body.findall("{*}p")]
+    assert paragraphs == [line for line in content.splitlines() if line.strip() and not line.startswith("|")]
+    assert body.find("{*}tbl") is not None
     assert good(api.post(endpoint)) == draft
     revised = good(api.post(endpoint + "?regenerate=true"))
     assert revised["id"] == draft["id"] and revised["revision"] == 2

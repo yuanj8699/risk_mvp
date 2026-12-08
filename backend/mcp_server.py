@@ -117,7 +117,7 @@ async def check_risks() -> dict:
 
 @mcp.tool(annotations=READ_ONLY)
 async def get_letter_template(version: str = "test-v1") -> dict:
-    """读取指定版本函件模板与填充字段，不生成、审核或发送函件。"""
+    """读取指定版本的风险报告模板与填充字段，不生成、审核或发送报告。"""
     return await _call("get_letter_template", lambda _: services.get_letter_template(version))
 
 

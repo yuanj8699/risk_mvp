@@ -33,7 +33,10 @@ test('demo 用真实 Pi 循环处理新增维度，记录三个只读工具及�
   const result = await runRequest(request, { env });
   assert.match(result.letter.risk_sections[0].body, /23\.13%（全辖82家第77名）/);
   assert.match(result.letter.risk_sections[0].body, /中位数为31\.00%/);
-  assert.equal(result.letter.overview, '你行总资产为2,681.93万元。');
+  assert.equal(result.letter.title, '甲农商银行2026年9月末风险报告');
+  assert.equal(result.letter.recipient, '甲农商银行');
+  assert.equal(result.letter.overview, '甲农商银行总资产为2,681.93万元。');
+  assert.match(result.letter.closing_requirement, /报告送达后15个工作日内/);
   assert.equal(result.letter.suggestions[0].body, clue.check_suggestion);
   assert.deepEqual(result.read_evidence_ids.sort(), [asset.evidence_id, metric.evidence_id]);
   const tools = result.trace.filter(e => e.event === 'tool');
@@ -42,7 +45,7 @@ test('demo 用真实 Pi 循环处理新增维度，记录三个只读工具及�
   assert.equal(closed.mock.callCount(), 1);
 });
 
-test('演示函第二部分使用触发卡的传导及关联指标', async t => {
+test('演示报告的风险防范与整改建议使用触发卡的传导及关联指标', async t => {
   fixture(t, [{ ...clue, risk_and_transmission: '资产到期结构影响可用资金。', related_indicators: ['可用资金余额'] }]);
   const { letter } = await runRequest(request, { env });
   assert.match(letter.suggestions[0].body, /资产到期结构影响可用资金/);
@@ -50,7 +53,7 @@ test('演示函第二部分使用触发卡的传导及关联指标', async t => 
   assert.doesNotMatch(letter.risk_sections[0].body, /可用资金/);
 });
 
-test('撰函默认工具额度允许第 24 次调用提交终稿', async t => {
+test('报告生成默认工具额度允许第 24 次调用提交终稿', async t => {
   fixture(t);
   const { letter } = await runRequest(request, { env });
   // 模拟模型每轮调用一个工具，单独放宽请求数，以验证默认工具额度。
@@ -85,13 +88,14 @@ test('model 契约允许未知维度及独立段数，并依据提交反馈纠�
     [{ ...letter, risk_sections: [{...letter.risk_sections[0], evidence_ids: ['other-org']}] }, /越界/],
     [{ ...letter, title: '错误标题', recipient: '乙银行：', risk_sections: [
       {...letter.risk_sections[0], evidence_ids: [], body: '本行位于最低15%区间。'},
-    ] }, /共发现 5 项问题[\s\S]*title 标题[\s\S]*recipient 主送[\s\S]*risk_sections\[0\]\.evidence_ids[\s\S]*漏报 P0[\s\S]*risk_sections\[0\]\.body.*“最低15%区间”/],
+    ] }, /共发现 5 项问题[\s\S]*title 标题[\s\S]*recipient 分析对象[\s\S]*risk_sections\[0\]\.evidence_ids[\s\S]*漏报 P0[\s\S]*risk_sections\[0\]\.body.*“最低15%区间”/],
     [{ ...letter, appendix_evidence_ids: [metric.evidence_id, metric.evidence_id] }, /appendix_evidence_ids.*不重复/],
     [{ ...letter, appendix_evidence_ids: ['simulated-value'] }, /未实查/],
     [{ ...letter, risk_sections: [{...letter.risk_sections[0], evidence_ids: [asset.evidence_id]}] }, /漏报 P0/],
     [{ ...letter, closing_requirement: '测试' + 'a'.repeat(32) }, /哈希/],
     [{ ...letter, opening: '净利润下滑' }, /防误报/],
     [{ ...letter, overview: '证据：未脱敏' }, /禁用标签/],
+    [{ ...letter, closing_requirement: '请贵行收到本函后反馈。' }, /函件称谓/],
     [{ ...letter, opening: '检查params中的参数' }, /内部指标码/],
     [{ ...letter, risk_sections: [{...letter.risk_sections[0], body: '情景测算显示，在不良贷款余额增加10%的假设下，拨备覆盖率将降至121.56%；该测算仅为假设情景推演，不构成实测结果。'}] }, /情景\/压力测算/],
     [{ ...letter, risk_sections: [{...letter.risk_sections[0], body: '流动性资产占比为23.13%，水平偏低并非单期波动所致，需结合准备计提充足性一并核实。'}] }, /主观推断或核查口径/],
@@ -148,7 +152,7 @@ test('首次提交一次列出三项违规，修正说明仅保留在重提交�
   assert.ok(!Object.hasOwn(result.letter, 'revision_note'));
 });
 
-test('撰函阶段调用 stress_test 和 metric_divergence 会被直接拒绝并允许模型改用实测算子提交', async t => {
+test('报告生成阶段调用 stress_test 和 metric_divergence 会被直接拒绝并允许模型改用实测算子提交', async t => {
   fixture(t);
   const { letter } = await runRequest(request, { env });
   const modelEnv = { ...env, RISK_PI_MODE: 'model', RISK_PI_PROVIDER: 'openai', RISK_PI_MODEL: 'gpt-4o', RISK_PI_API_KEY: 'test-only' };

@@ -118,7 +118,7 @@ def result_diagnostics(result: JsonObject) -> JsonObject | None:
 
 
 def _letter_diagnostics(diagnostics: JsonObject | None) -> JsonObject | None:
-    """撰函成功和打回均沿用 Pi 已脱敏的轨迹，并统一展示模式与截断标记。"""
+    """报告生成成功和打回均沿用 Pi 已脱敏的轨迹，并统一展示模式与截断标记。"""
     if diagnostics is None:
         return None
     result = dict(diagnostics)
@@ -405,7 +405,7 @@ class PiAnalysisProvider:
         return {"answer": answer.strip(), "evidence": [by_id[key] for key in ids], "diagnostics": diagnostics}
 
     def draft_risk_letter(self, brief: JsonObject) -> JsonObject:
-        """使用单次独立 Pi 会话撰函，不接受未通过宿主复核的工具结果。"""
+        """使用单次独立 Pi 会话编写报告，不接受未通过宿主复核的工具结果。"""
         from .risk_letter import validate_letter
         try:
             setting = 'RISK_PI_LETTER_TIMEOUT_MS' if 'RISK_PI_LETTER_TIMEOUT_MS' in os.environ else 'RISK_PI_BATCH_TIMEOUT_MS'
@@ -421,14 +421,14 @@ class PiAnalysisProvider:
         diagnostics = _letter_diagnostics(result_diagnostics(result))
         read_ids = result.get('read_evidence_ids')
         if not isinstance(read_ids, list) or any(not isinstance(ref, str) for ref in read_ids):
-            raise AnalysisError('Pi 撰函缺少有效的本轮实查证据清单。', diagnostics=diagnostics)
+            raise AnalysisError('Pi 生成报告时缺少有效的本轮实查证据清单。', diagnostics=diagnostics)
         try:
             validate_letter(brief, letter, read_ids)
         except AnalysisError as exc:
             raise AnalysisError(str(exc), diagnostics=diagnostics) from exc
         mode = (diagnostics or {}).get('runtime', {}).get('mode')
         if mode not in {'model', 'demo'}:
-            raise AnalysisError('Pi 撰函缺少运行模式。', diagnostics=diagnostics)
+            raise AnalysisError('Pi 生成报告时缺少运行模式。', diagnostics=diagnostics)
         return {'letter': letter, 'diagnostics': diagnostics,
                 'read_evidence_ids': read_ids}
 

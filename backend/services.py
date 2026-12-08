@@ -177,14 +177,14 @@ def load_task_context(run_id: str, org_id: str | None = None) -> dict:
 
 @contextmanager
 def letter_case_session(context):
-    """撰函只读取已完成扫描；即使扫描仅可见一家，也须由宿主显式绑定行社。"""
+    """编写报告时只读取已完成扫描；即使扫描仅可见一家，也须由宿主显式绑定行社。"""
     org_id = context.get("letter_org_id")
     if not org_id or context["org_scope"] != [org_id]:
-        raise ServiceError("SCOPE_VIOLATION", "撰函工具需要绑定扫描任务及当前行社")
+        raise ServiceError("SCOPE_VIOLATION", "报告工具需要绑定扫描任务及当前行社")
     with read_session() as db:
         run = db.get(AnalysisRun, context["run_id"])
         if not run or run.selection.get("kind") != "risk_scan" or run.status != "completed":
-            raise ServiceError("SCOPE_VIOLATION", "撰函只允许读取已完成的风险扫描")
+            raise ServiceError("SCOPE_VIOLATION", "报告工具只允许读取已完成的风险扫描")
         case = db.scalar(select(RiskCase).where(RiskCase.run_id == run.id, RiskCase.org_id == org_id))
         if not case:
             raise ServiceError("SOURCE_ERROR", "扫描尚无该行社的归档观测")
@@ -349,10 +349,10 @@ def get_letter_template(version: str = "test-v1") -> dict:
     return {
         "version": version, "fields": ["org_name", "data_date", "facts", "checks", "supplementary"],
         "template": (
-            "风险提示函（本地测试通用模板）\n\n致：{org_name}\n\n"
-            "根据截至{data_date}纳入本批次的数据，以下指标触发当前测试规则：\n\n{facts}\n\n"
-            "{supplementary}请核查以下事项：\n{checks}\n\n"
-            "上述内容为指标事实与规则筛选结果，具体原因和责任尚待核查。请按正式业务流程补充核查说明。\n\n"
-            "模板状态：行内正式模板尚未提供。\n环境：本地测试；模拟下发不构成真实发函。"
+            "{org_name}风险报告（本地测试）\n\n"
+            "一、指标表现\n\n截至{data_date}，以下指标触发当前测试规则。\n\n{facts}\n\n"
+            "{supplementary}二、核查建议\n\n{checks}\n\n"
+            "具体原因和责任尚待核查。\n\n"
+            "模板状态：行内正式模板尚未提供。\n环境：本地测试，仅支持模拟下发。"
         ),
     }

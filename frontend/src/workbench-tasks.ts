@@ -56,7 +56,7 @@ function scanReportLabel(scan: RiskScan | undefined) {
   if (!scan) return '';
   const progress = scan.auto_reports;
   if (progress?.status === 'running') return `生成中 ${progress.completed}/${progress.total}`;
-  // 同一行社可同时出现在撰函归档与自动队列；重新生成的旧版本也仍是一份报告。
+  // 同一行社可同时出现在报告归档与自动队列；重新生成的旧版本也仍是一份报告。
   const orgs = new Set(Object.keys(scan.letter_drafts ?? {}));
   for (const item of progress?.items ?? []) {
     if (item.revision != null || item.status === 'completed') orgs.add(item.org_id);

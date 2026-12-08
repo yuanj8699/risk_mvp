@@ -328,6 +328,7 @@ def test_letter_revision_approval_and_simulated_delivery(api):
     download = api.get(base + "/download")
     assert download.status_code == 200
     assert "请核对上述测试数据。" in download.text
+    assert "risk-report-" in download.headers["content-disposition"]
 
 
 

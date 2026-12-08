@@ -1,4 +1,4 @@
-"""将当前函件正文和 Markdown 附表排成正式公文，返回可直接下载的 OOXML 字节流。"""
+"""将已保存的风险报告正文和 Markdown 附表排版为 Word 文档，返回可直接下载的 OOXML 字节流。"""
 import io
 import re
 import zipfile
@@ -40,7 +40,7 @@ def _run(paragraph, text, font, size, bold=False):
 def _paragraph(body, text, kind):
     p = _w(body, "p")
     props = _w(p, "pPr")
-    if kind in {"title", "recipient", "heading", "department"}:
+    if kind in {"title", "subject", "recipient", "heading", "department"}:
         _w(props, "keepNext")
     if kind == "title":
         borders = _w(props, "pBdr")
@@ -122,13 +122,15 @@ def _document(content, org_name):
                 continue
         if i == 0:
             kind = "title"
+        elif i == 1 and line.startswith("分析对象："):
+            kind = "subject"
         elif i == 1 and (line.rstrip("：:") == org_name or line.endswith(("：", ":")) or line.startswith("致：")):
             kind = "recipient"
         elif SECTION.match(line):
             kind = "heading"
-        elif line == "风险管理部":
+        elif line in {"编制部门：风险管理部", "风险管理部"}:
             kind = "department"
-        elif DATE.fullmatch(line):
+        elif DATE.fullmatch(line.removeprefix("报告日期：")):
             kind = "date"
         else:
             kind = "body"

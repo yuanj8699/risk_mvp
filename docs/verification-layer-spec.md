@@ -34,7 +34,7 @@
    - 指标定义直接读取 [risk_knowledge.py](../backend/risk_knowledge.py) 的 `INDICATORS`（含 `metric_kind`、`numerator_id`、`denominator_id`、`unit`、`unit_definition`），同时支持调用方传入临时补充定义。
 2. **高精度十进制计算**：所有数值运算统一采用 `Decimal`，展示格式化沿用 `services.number()`，禁止用 Python `float` 做金额加总、占比与偏离运算。
 3. **事实不造假、缺数不补零**：任何 `value is None`、`usable is False`、`quality_status != "valid"` 或单位冲突的记录，一律剔除并记录进 `coverage.excluded_orgs`（附原因），严禁补零。
-4. **实测与推演严格隔离**：前 6 类基于观测事实派生的算子标记 `result_type = "observed_derived"`；第 7 类压力测算强制标记 `result_type = "simulated"` 并附带 `assumptions`，防止下游误作历史实测值写入正式风险提示函。
+4. **实测与推演严格隔离**：前 6 类基于观测事实派生的算子标记 `result_type = "observed_derived"`；第 7 类压力测算强制标记 `result_type = "simulated"` 并附带 `assumptions`，防止下游误作历史实测值写入正式风险报告。
 5. **不破坏既有接口与测试**：保持现有 API、MCP 既有 4+ 个工具签名及全部既有测试完全兼容；核验层作为共享模块 `backend/verification_layer.py` 实现，同时提供清晰的服务入口供 API / MCP / 沙箱脚本调用。
 
 ---
