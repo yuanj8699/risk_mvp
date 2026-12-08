@@ -152,6 +152,9 @@ def test_query_boundaries_pagination_and_decimal_values(store):
     page = s.search_indicators("不良", limit=1)
     assert page["total"] > 1 and page["next_offset"] == 1
     assert {"definition", "unit", "frequency", "ranking"} <= page["items"][0].keys()
+    from backend.risk_knowledge import get_card_by_name
+    metric, = s.search_indicators("TEST_METRIC_027")["items"]
+    assert metric["id"] == "npl_ratio" and metric["definition"] == get_card_by_name("五级不良贷款率")["definition"]
 
 
 def test_template_and_read_only_tools_do_not_create_business_state(store):

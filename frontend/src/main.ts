@@ -83,6 +83,7 @@ createApp({
     function onDrafted(runId: string, record: LetterDiagnostics) {
       if (scan.value?.id !== runId) return;
       scan.value = { ...scan.value, letter_drafts: { ...scan.value.letter_drafts, [record.org_id]: record } };
+      if (scan.value.letter_failures?.[record.org_id]) void syncReports(runId);
       remember(asTask(scan.value, 'risk_scan'));
     }
 
@@ -115,8 +116,11 @@ createApp({
             changed = true;
           }
         }
-        if (!changed && JSON.stringify(currentScan.auto_reports) === JSON.stringify(detail.auto_reports)) return;
-        scan.value = { ...currentScan, auto_reports: detail.auto_reports, letter_drafts: changed ? drafts : currentScan.letter_drafts };
+        const failures = detail.letter_failures ?? {};
+        const sameFailures = Object.keys(failures).length === Object.keys(currentScan.letter_failures ?? {}).length &&
+          Object.entries(failures).every(([org, failure]) => currentScan.letter_failures?.[org]?.updated_at === failure.updated_at);
+        if (!changed && sameFailures && JSON.stringify(currentScan.auto_reports) === JSON.stringify(detail.auto_reports)) return;
+        scan.value = { ...currentScan, auto_reports: detail.auto_reports, letter_failures: failures, letter_drafts: changed ? drafts : currentScan.letter_drafts };
         remember(asTask(scan.value, 'risk_scan'));
       } catch (err) {
         if (!signal?.aborted && version === taskVersion && scan.value?.id === runId)
@@ -162,10 +166,14 @@ createApp({
       if (kind === 'monitor' && selectedCase.value?.analysis) options.push({ value: 'case', label: selectedCase.value.org_name });
       if (kind === 'monitor' && (current.value?.status === 'failed' || current.value?.selection.diagnostics)) options.push({ value: 'failure', label: '失败诊断' });
       if (kind === 'risk_scan') for (const draft of Object.values(scan.value?.letter_drafts ?? {})) options.push({ value: 'letter:' + draft.org_id, label: '风险报告 · ' + draft.org_name });
+      if (kind === 'risk_scan') for (const failure of Object.values(scan.value?.letter_failures ?? {})) options.push({ value: 'letter-failure:' + failure.org_id, label: '风险报告失败诊断 · ' + failure.org_name });
       conversation.turns.value.forEach((turn, i) => {
         options.push({ value: 'turn:' + turn.id, label: '第 ' + (i + 1) + ' 轮追问' });
       });
       return options;
+    });
+    watch(traceOptions, options => {
+      if (traceScope.value.startsWith('letter-failure:') && !options.some(option => option.value === traceScope.value)) traceScope.value = 'scan';
     });
     const activeTrace = computed<TraceData & { title: string; error?: string; mode?: string }>(() => {
       const task = current.value;
@@ -175,6 +183,10 @@ createApp({
         return { trace: turn?.trace, runtime: turn?.runtime, mode: turn?.mode, truncated: turn?.truncated, title: '追问轨迹' };
       }
       if (task.kind === 'risk_scan') {
+        if (traceScope.value.startsWith('letter-failure:')) {
+          const failure = scan.value?.letter_failures?.[traceScope.value.slice('letter-failure:'.length)];
+          if (failure) return { ...failure, title: '风险报告失败诊断 · ' + failure.org_name };
+        }
         if (traceScope.value.startsWith('letter:')) {
           const draft = scan.value?.letter_drafts?.[traceScope.value.slice(7)];
           return { ...draft, trace: draft?.trace?.map(event => ({ ...event, phase: 'draft_risk_letter', case_key: draft.org_name })), title: draft ? '风险报告 · ' + draft.org_name : '风险报告' };
@@ -556,7 +568,7 @@ createApp({
           <template v-else-if="view==='report'">
             <society-panel v-if="scan" :run-id="scan.id" :society="selectedSociety" report
               :diagnostics="selectedSociety && scan.letter_drafts?.[selectedSociety.org_id]" :auto-reports="scan.auto_reports" @sync-reports="syncReports"
-              @drafted="onDrafted" @letter-trace="traceScope='letter:'+$event; view='trace'"/>
+              @drafted="onDrafted"/>
             <section v-else class="legacy-report"><h2>风险报告</h2><button v-if="codeDetail && current.status==='completed'" class="button" @click="previewCodeDraft" :disabled="!!busy">{{ draft?'刷新报告':'生成风险报告' }}</button>
               <template v-if="draft"><a class="text-link" :href="draftUrl" download="风险报告.txt">下载风险报告</a><pre>{{ draft }}</pre></template>
               <p v-else>当前任务尚无风险报告。</p></section>

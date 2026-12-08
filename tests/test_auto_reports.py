@@ -1,10 +1,13 @@
 """自动风险报告：通过正式扫描入口验证后台任务、行社互斥与失败重试。"""
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
+import logging
 from threading import Event
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import create_engine, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import sessionmaker
 
 
@@ -34,9 +37,10 @@ def test_select_auto_report_targets(api, monkeypatch):
     assert selected([case("A", 4)]) == []
 
 
-def test_scan_queues_reports_and_retries_failed_only(api, tmp_path, monkeypatch):
-    from backend import data_fetcher, risk_letter, risk_scans
-    from backend.models import Base, Indicator, Letter, LetterHistory, Observation, Organization, Snapshot
+@pytest.fixture
+def report_batch(api, tmp_path, monkeypatch):
+    from backend import data_fetcher, risk_scans
+    from backend.models import Base, Indicator, Observation, Organization, Snapshot
 
     # 极小合成批次使用真实扫描/归档与规则；仅模型合并、撰函使用可控的离线替身。
     engine = create_engine(f"sqlite:///{(tmp_path / 'reports.db').as_posix()}")
@@ -56,6 +60,15 @@ def test_scan_queues_reports_and_retries_failed_only(api, tmp_path, monkeypatch)
             db.add(Observation(snapshot_id="batch", org_id=org, indicator_id="TEST_METRIC_097", value="135",
                                unit="%", data_date=day))
     monkeypatch.setattr(risk_scans.provider, "synthesize_risks", lambda *args: {"executive_summary": "测试", "issues": []})
+    yield sessions, engine
+    engine.dispose()
+
+
+def test_scan_queues_reports_and_retries_failed_only(api, report_batch, monkeypatch):
+    from backend import risk_letter, risk_scans
+    from backend.models import Letter, LetterHistory
+
+    sessions, engine = report_batch
     entered = {org: Event() for org in "012"}
     release = Event()
     calls = Counter()
@@ -122,4 +135,73 @@ def test_scan_queues_reports_and_retries_failed_only(api, tmp_path, monkeypatch)
     finally:
         release.set()
         risk_scans.shutdown_auto_reports()
-        engine.dispose()
+
+
+def test_failed_regeneration_archives_trace_and_keeps_successful_draft(api, report_batch, monkeypatch, caplog):
+    from backend import risk_letter
+    from backend.models import RiskCase
+
+    sessions, _ = report_batch
+    response = api.post("/api/risk-scans", json={"snapshot_id": "batch", "auto_generate_reports": False})
+    response.raise_for_status()
+    run_id = response.json()["id"]
+    url = f"/api/risk-scans/{run_id}"
+    draft_url = url + "/societies/0/draft"
+    assert api.get(url).json()["letter_failures"] == {}
+
+    diagnostics = {"trace": [{"tool": "submit_risk_letter", "isError": True}],
+                   "runtime": {"mode": "demo"}, "mode": "demo", "truncated": False}
+    message = "测试撰函校验失败"
+
+    def failed(case):
+        raise risk_letter.AnalysisError(message, diagnostics=diagnostics)
+
+    monkeypatch.setattr(risk_letter, "compose_risk_letter_with_trace", lambda case: ("首版正文", {"trace": []}))
+    response = api.post(draft_url)
+    response.raise_for_status()
+    original = response.json()
+    with monkeypatch.context() as scoped, caplog.at_level(logging.WARNING, logger="backend.risk_scans"):
+        scoped.setattr(risk_letter, "compose_risk_letter_with_trace", failed)
+        failure = api.post(draft_url + "?regenerate=true")
+        assert (failure.status_code, failure.json()["detail"]) == (502, message)
+        assert api.post(url + "/societies/1/draft").status_code == 502
+    assert f"风险报告生成失败 run_id={run_id} org_id=0 org_name=测试0行 regenerate=True error={message}" in caplog.messages
+    scan = api.get(url).json()
+    record = scan["letter_failures"]["0"]
+    assert record == {**diagnostics, "org_id": "0", "org_name": "测试0行", "error": message,
+                      "regenerate": True, "updated_at": record["updated_at"]}
+    assert datetime.fromisoformat(record["updated_at"]).utcoffset().total_seconds() == 0
+    assert scan["letter_drafts"]["0"] == original["diagnostics"]
+    assert api.post(draft_url).json() == original
+    with sessions() as db:
+        assert db.get(RiskCase, original["case_id"]).analysis["letter_failure"] == record
+
+    monkeypatch.setattr(risk_letter, "compose_risk_letter_with_trace", lambda case: ("修订正文", {"trace": []}))
+    revised = api.post(draft_url + "?regenerate=true")
+    revised.raise_for_status()
+    assert (revised.json()["revision"], revised.json()["content"]) == (2, "修订正文")
+    assert api.get(url).json()["letter_failures"] == {"1": scan["letter_failures"]["1"]}
+    with sessions() as db:
+        assert "letter_failure" not in db.get(RiskCase, original["case_id"]).analysis
+
+
+def test_report_storage_lock_preserves_original_502(api, report_batch, monkeypatch, caplog):
+    from backend import risk_letter, risk_scans
+
+    response = api.post("/api/risk-scans", json={"snapshot_id": "batch", "auto_generate_reports": False})
+    response.raise_for_status()
+    url = "/api/risk-scans/" + response.json()["id"]
+
+    def fail_draft(case):
+        raise risk_letter.AnalysisError("测试撰函失败")
+
+    def fail_lock(db, run_id):
+        raise OperationalError("BEGIN IMMEDIATE", (), RuntimeError("database is locked"))
+
+    monkeypatch.setattr(risk_letter, "compose_risk_letter_with_trace", fail_draft)
+    monkeypatch.setattr(risk_scans, "_lock_scan", fail_lock)
+    with caplog.at_level(logging.WARNING, logger="backend.risk_scans"):
+        failed = api.post(url + "/societies/0/draft")
+    assert (failed.status_code, failed.json()["detail"]) == (502, "测试撰函失败")
+    assert any("风险报告失败记录写入失败" in message for message in caplog.messages)
+    assert api.get(url).json()["letter_failures"] == {}

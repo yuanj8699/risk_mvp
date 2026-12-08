@@ -4,7 +4,6 @@ export function reportState(status: string) {
   return {
     label: labels[status] ?? '未知状态',
     editable: status === 'draft' || status === 'approved',
-    approvable: status === 'draft',
     regenerable: status === 'draft',
   };
 }

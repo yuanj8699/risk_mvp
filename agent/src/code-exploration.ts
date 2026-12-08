@@ -154,7 +154,7 @@ export async function exploreTask(request: ExploreRequest, config: Config, deadl
     const visible = codemode ? EXPLORATION_TOOLS.filter(name => !["check_risks", "search_indicators"].includes(name)) : EXPLORATION_TOOLS;
     const tools = [...mcp.tools(call, visible), ...(js ? [js.tool] : []), submit];
     const completed = await runAgent({ ...config, limits: { ...config.limits, timeoutMs: request.budget_ms } }, tools,
-      `分析任务：${request.context.topic}。请编写Python脚本，调用risk_client.export_metrics把授权历史数据导出为Parquet，在容器内用pandas读取并进行跨行社、跨期分析。保留实际evidence_id，输出小型JSON摘要后读取并提交。`,
+      `分析任务：${request.context.topic}。指标含义、本行公式和跨机构汇总口径可通过 lookup_indicator_knowledge 查询。请编写Python脚本，调用risk_client.export_metrics把授权历史数据导出为Parquet，在容器内用pandas读取并进行跨行社、跨期分析。保留实际evidence_id，输出小型JSON摘要后读取并提交。`,
       () => output, deadline - Date.now(), {
         phase: "explore", requestContext: () => ({ task_context: request.context, execution_ids: [...executions.keys()], successful_execution_ids: [...executions].filter(([, code]) => code === 0).map(([id]) => id) }),
         fatal: () => fatal, cancel, demoStream: demoExplorationStream(codemode), maxTokens: 8000, trace, nestedCalls: () => js?.metrics.nested_calls ?? 0, hostCalls: () => directHostCalls + (js?.metrics.host_calls ?? 0), done: () => output !== undefined,

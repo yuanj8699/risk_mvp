@@ -110,7 +110,7 @@ def is_smartq_followup_available() -> bool:
 
 @lru_cache(maxsize=1)
 def load_smartq_question_bank() -> dict:
-    """加载银行监管底线、业务参考预警线及源自业务 Excel 的单项指标问句知识库。"""
+    """读取小 Q 补查问句模板。"""
     if not _BANK_BANK_PATH.is_file():
         return {"threshold_rules": [], "excel_templates": []}
     return json.loads(_BANK_BANK_PATH.read_text(encoding="utf-8"))
@@ -134,7 +134,7 @@ def _score_text(query: str, *texts: str) -> int:
 
 
 def build_smartq_domain_guidance(question: str, context: dict, case=None) -> str:
-    """按当前追问与范围筛选最相关的监管阈值与标准问句，交给 Agent 自主判断改写。"""
+    """按问题与机构范围选择问句示例，仅向模型提供模板正文。"""
     bank = load_smartq_question_bank()
     rules = bank.get("threshold_rules") or []
     templates = bank.get("excel_templates") or []
@@ -153,7 +153,7 @@ def build_smartq_domain_guidance(question: str, context: dict, case=None) -> str
     )
     chosen_rules = [r for score, _, r in scored_rules if score > 0][:5]
     if not chosen_rules:
-        # 开放式宽泛追问（如“有哪些高风险行社”）提供核心监管红线与高频预警线供自主选择
+        # 宽泛问题沿用原有的常用问句范围。
         core_ids = {"npl_ratio_warning", "npl_balance_top15", "provision_coverage_redline",
                     "car_redline", "liquidity_ratio_redline", "concentration_redline"}
         chosen_rules = [r for r in rules if r["id"] in core_ids][:5]
@@ -165,24 +165,12 @@ def build_smartq_domain_guidance(question: str, context: dict, case=None) -> str
     )
     chosen_tpls = [t for score, _, t in scored_tpls if score >= 2][:4]
 
-    lines = [
-        "【业务知识与监管阈值参考（供你自主判断是否补查及改写问句；用户若自定阈值则优先按用户阈值）】",
-        "1. 法定监管底线与参考预警线：",
-    ]
-    for r in chosen_rules:
-        tpl = (r["single_bank_template"] if case is not None else r["all_banks_template"]).format(
-            period=period, org=org_name
-        )
-        drill = "、".join(r.get("drilldown_metrics", [])[:3])
-        lines.append(
-            f"- {r['metric']}（默认条件：{r['threshold_expr']}｜{r['basis_level']}）：示例「{tpl}」"
-            + (f"；关联下钻：{drill}" if drill else "")
-        )
-    if chosen_tpls and case is None:
-        lines.append("2. 业务 Excel 单项指标问句参考（已适配全体 82 家行社）：")
-        for t in chosen_tpls:
-            q_ex = t["all_banks_template"].replace("{period}", period)
-            lines.append(f"- [{t['aspect']}] {q_ex}")
+    lines = ["小 Q 问句示例（数值仅演示问法）"]
+    for rule in chosen_rules:
+        template = rule["single_bank_template"] if case is not None else rule["all_banks_template"]
+        lines.append(template.format(period=period, org=org_name))
+    if case is None:
+        lines.extend(t["all_banks_template"].replace("{period}", period) for t in chosen_tpls)
     text = "\n".join(lines)
     return text[:2400]
 

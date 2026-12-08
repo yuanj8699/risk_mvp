@@ -16,8 +16,6 @@ import re
 import stat
 import threading
 
-import pyarrow as pa
-import pyarrow.parquet as pq
 from sqlalchemy import select
 
 from . import services
@@ -57,7 +55,14 @@ def _json_hash(value) -> str:
 
 
 def _is_link(path: Path) -> bool:
-    return path.is_symlink() or getattr(path, "is_junction", lambda: False)()
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    # Docker Desktop 可将 Linux 符号链接作为 NTFS 名称代理重解析点写回。
+    # Windows 的名称代理标志也覆盖原生符号链接和目录联接。
+    name_surrogate_bit = 0x20000000
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_reparse_tag", 0) & name_surrogate_bit)
 
 
 def task_paths(run_id: str) -> dict[str, Path]:
@@ -210,7 +215,19 @@ def work_usage(run_id: str) -> tuple[int, int]:
     return count, size
 
 
-def _arrow_schema() -> pa.Schema:
+def _require_pyarrow():
+    """仅在写入新的 Parquet 文件时加载可选依赖。"""
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ModuleNotFoundError as exc:
+        if exc.name != "pyarrow":
+            raise
+        raise WorkspaceError("CONFIG_ERROR", "导出 Parquet 需要安装 pyarrow，当前环境未安装该依赖") from exc
+    return pa, pq
+
+
+def _arrow_schema(pa):
     names = ("evidence_id", "id", "org_id", "indicator_id", "indicator_name", "value", "value_display", "unit",
              "data_date", "snapshot_id", "source_record_id", "quality_status", "rank_scope", "source", "issue", "current_issue")
     return pa.schema([(key, pa.string()) for key in names] + [("rank", pa.int64()), ("population", pa.int64()), ("usable", pa.bool_())])
@@ -252,6 +269,8 @@ def export_dataset(context: dict, indicator_ids: list[str], org_ids: list[str] |
         if not unchanged:
             raise WorkspaceError("EVIDENCE_CHANGED", "已有任务数据集校验失败，不能复用")
         return {**manifest, "reused": True}
+    pa, pq = _require_pyarrow()
+    schema = _arrow_schema(pa)
     if budget:
         budget.charge_export(rows=0, bytes=0)
     # 同一任务同一查询只发布一份完整数据；锁文件仅在宿主meta中。
@@ -261,7 +280,6 @@ def export_dataset(context: dict, indicator_ids: list[str], org_ids: list[str] |
     except FileExistsError as exc:
         raise WorkspaceError("WORKSPACE_BUSY", "相同任务数据集正在导出，请稍后重试") from exc
     os.close(descriptor)
-    schema = _arrow_schema()
     row_count, actual_snapshots = 0, set()
     charged_rows = charged_bytes = 0
     staged_manifest = manifest_path.with_suffix(".json.tmp")

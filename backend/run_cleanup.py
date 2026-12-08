@@ -3,7 +3,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from .models import (AgentTurn, AnalysisRun, Letter, LetterHistory, QueryBudgetLedger,
+from .models import (AgentTurn, AnalysisRun, Letter, LetterHistory, LetterRevisionEvent, QueryBudgetLedger,
                      QueryOperation, RiskCase, lock_analysis_run)
 
 
@@ -18,6 +18,7 @@ def _delete_locked(db: Session, run: AnalysisRun) -> None:
         raise HTTPException(409, "存在已定稿或已下发的风险报告，禁止删除")
     if letters:
         letter_ids = [letter_id for letter_id, _ in letters]
+        db.execute(delete(LetterRevisionEvent).where(LetterRevisionEvent.letter_id.in_(letter_ids)))
         db.execute(delete(LetterHistory).where(LetterHistory.letter_id.in_(letter_ids)))
         db.execute(delete(Letter).where(Letter.id.in_(letter_ids)))
     for model in (RiskCase, AgentTurn, QueryOperation, QueryBudgetLedger):

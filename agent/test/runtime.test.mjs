@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
-import { runRequest, runAgent, RiskAgentError, toolStream, errorStream, validateRequest } from "../dist/runtime.js";
+import { runRequest, runAgent, RiskAgentError, toolStream, errorStream, validateRequest, withTolerantTools } from "../dist/runtime.js";
 
 const selection = {
   operation: "select", topic: "信用风险",
@@ -141,6 +142,49 @@ test("model configuration is explicit and never falls back to demo", async () =>
 test("input contracts reject unknown mandatory IDs and duplicate cases", async () => {
   await assert.rejects(runRequest({ ...selection, mandatory_ids: ["missing"] }, demo), { code: "INVALID_INPUT" });
   await assert.rejects(runRequest({ ...batch, cases: [caseItem, caseItem] }, demo), { code: "INVALID_INPUT" });
+});
+
+test("自定义模型 ID 通过配置的 OpenAI-compatible 地址执行本地 HTTP 回放", async () => {
+  const calls = [];
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const part of request) body += part;
+    calls.push({ path: request.url, model: JSON.parse(body).model });
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    const chunk = { id: "fixture", object: "chat.completion.chunk", created: 1, model: "private-model",
+      choices: [{ index: 0, delta: { role: "assistant", content: "请复核本期明细。" }, finish_reason: "stop" }] };
+    response.end("data: " + JSON.stringify(chunk) + "\n\ndata: [DONE]\n\n");
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const env = { RISK_PI_MODE: "model", RISK_PI_PROVIDER: "local-fixture", RISK_PI_MODEL: "private-model",
+    RISK_PI_BASE_URL: `http://127.0.0.1:${server.address().port}/v1///`, RISK_PI_API_KEY: "offline-test" };
+  try {
+    const result = await runRequest({ operation: "rewrite_letter_selection", budget_ms: 10000,
+      org_name: "甲行社", selected_text: "核对明细。", instruction: "简化", surrounding_context: "", evidence: [] }, { env });
+    assert.equal(result.rewritten_text, "请复核本期明细。");
+    assert.equal(result.runtime.provider, "local-fixture");
+    assert.deepEqual(calls, [{ path: "/v1/chat/completions", model: "private-model" }]);
+    for (const url of ["file:///local", "https://user@example.invalid/v1", "invalid"]) {
+      await assert.rejects(runRequest(selection, { env: { ...env, RISK_PI_BASE_URL: url } }), { code: "CONFIG_ERROR" });
+    }
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test("工具兼容数字和布尔字符串、可选 null，拒绝伪造数值与字符串 ID", () => {
+  const [tool] = withTolerantTools([{ name: "fixture", parameters: {
+    type: "object", properties: {
+      id: { type: "string" }, count: { type: "integer" }, ratio: { type: "number" },
+      enabled: { type: "boolean" }, note: { type: "string" },
+      orgs: { anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }] },
+    }, required: ["id", "count", "ratio", "enabled"],
+  } }]);
+  const raw = { id: "123", count: "4", ratio: "-0.25", enabled: "false", note: null, orgs: '["A"]' };
+  assert.deepEqual({ ...tool.prepareArguments(raw) }, { id: "123", count: 4, ratio: -0.25, enabled: false, orgs: ["A"] });
+  for (const change of [{ count: null }, { count: true }, { count: "1.5" }, { ratio: "0x11" }, { id: 123 }]) {
+    assert.throws(() => tool.prepareArguments({ ...raw, ...change }), /不符合契约/);
+  }
 });
 
 test("CLI emits one JSON value and a nonzero exit on invalid input", () => {

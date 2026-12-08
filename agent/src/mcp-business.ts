@@ -6,15 +6,48 @@ import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { TSchema } from "@earendil-works/pi-ai";
 import type { TaskContext } from "./contracts.js";
 
-export const BUSINESS_TOOLS = ["search_indicators", "query_metrics", "check_risks", "get_letter_template"] as const;
-export const LETTER_TOOLS = ["check_risk_rules", "fetch_org_metrics", "run_verified_operator"] as const;
-export const EXPLORATION_TOOLS = ["search_indicators", "check_risks", "get_letter_template", "write_task_file", "read_task_file", "list_task_files", "execute_python"] as const;
+export const KNOWLEDGE_TOOL = "lookup_indicator_knowledge" as const;
+export const BUSINESS_TOOLS = ["search_indicators", "query_metrics", "check_risks", "get_letter_template", KNOWLEDGE_TOOL] as const;
+export const LETTER_TOOLS = ["check_risk_rules", "fetch_org_metrics", "run_verified_operator", KNOWLEDGE_TOOL] as const;
+export const EXPLORATION_TOOLS = ["search_indicators", "check_risks", "get_letter_template", "write_task_file", "read_task_file", "list_task_files", "execute_python", KNOWLEDGE_TOOL] as const;
 export const PLAN_HOST_TOOL = "register_query_plan" as const;
-export const MCP_TOOL_NAMES = [...new Set([...BUSINESS_TOOLS, ...EXPLORATION_TOOLS, ...LETTER_TOOLS, PLAN_HOST_TOOL])];
+/** 扩展工具名供宿主识别；每个任务仍通过自己的白名单授予调用权限。 */
+export const PLUGIN_TOOLS: readonly string[] = [];
+export const MCP_TOOL_NAMES = [...new Set([...BUSINESS_TOOLS, ...EXPLORATION_TOOLS, ...LETTER_TOOLS, PLAN_HOST_TOOL, ...PLUGIN_TOOLS])];
 export type BusinessToolName = typeof MCP_TOOL_NAMES[number];
 
 export class BusinessToolError extends Error {
   constructor(public code: string, message: string, public recoverable = false) { super(message); }
+}
+
+/** 连接时核对所有授权工具；调用方指定可见名称时，按其顺序返回服务端的原始定义。 */
+export function selectToolDefinitions(listed: readonly Tool[], allowed: readonly string[], visible?: readonly string[]): Tool[] {
+  const authorized = listed.filter(tool => allowed.includes(tool.name));
+  if (allowed.some(name => !authorized.some(tool => tool.name === name))) {
+    throw new BusinessToolError("SOURCE_ERROR", "MCP业务工具不完整，请检查后端服务版本");
+  }
+  if (!visible) return authorized;
+  return visible.map(name => {
+    const definition = authorized.find(tool => tool.name === name);
+    if (!definition) throw new BusinessToolError("TOOL_NOT_ALLOWED", "宿主未授权该工具");
+    return definition;
+  });
+}
+
+/** 只传递业务子进程需要的环境变量，绑定宿主提供的任务及行社范围。 */
+export function mcpChildEnv(env: NodeJS.ProcessEnv, context: Pick<TaskContext, "run_id">, orgId?: string): Record<string, string> {
+  const child: Record<string, string> = { PYTHONUTF8: "1", PYTHONUNBUFFERED: "1", RISK_TASK_RUN_ID: context.run_id };
+  if (orgId) child.RISK_TASK_ORG_ID = orgId;
+  for (const key of ["RISK_DATABASE_URL", "RISK_SANDBOX_IMAGE", "RISK_TASK_WORKSPACE_DIR", "DOCKER_HOST", "DOCKER_CONTEXT"]) {
+    const value = env[key];
+    if (value) child[key] = value;
+  }
+  for (const [key, value] of Object.entries(env)) {
+    if (value !== undefined && (key === "RISK_CODEMODE" || key.startsWith("RISK_QUERY_") || key.startsWith("RISK_EXPORT_"))) {
+      child[key] = value;
+    }
+  }
+  return child;
 }
 
 /** 证据分析绑定单行社，代码探索绑定整批范围；模型始终没有宿主shell/任意文件能力。 */
@@ -32,14 +65,7 @@ export class BusinessMcpClient {
     this.transport = new StdioClientTransport({
       command: env.RISK_PYTHON_EXECUTABLE,
       args: ["-m", "backend.mcp_server"], cwd: env.RISK_PROJECT_ROOT,
-      env: {
-        PYTHONUTF8: "1", PYTHONUNBUFFERED: "1",
-        ...(env.RISK_DATABASE_URL ? { RISK_DATABASE_URL: env.RISK_DATABASE_URL } : {}),
-        ...Object.fromEntries(Object.entries(env).filter(([key, value]) => value !== undefined && (key === "RISK_CODEMODE" || key.startsWith("RISK_QUERY_") || key.startsWith("RISK_EXPORT_"))) as [string, string][]),
-        ...Object.fromEntries(["RISK_SANDBOX_IMAGE", "RISK_TASK_WORKSPACE_DIR", "DOCKER_HOST", "DOCKER_CONTEXT"].filter(key => env[key]).map(key => [key, env[key]!])),
-        RISK_TASK_RUN_ID: context.run_id,
-        ...(orgId ? { RISK_TASK_ORG_ID: orgId } : {}),
-      },
+      env: mcpChildEnv(env, context, orgId),
       stderr: "ignore",
     });
   }
@@ -53,10 +79,7 @@ export class BusinessMcpClient {
     try {
       await this.client.connect(this.transport, this.options(signal));
       const listed = await this.client.listTools({}, this.options(signal));
-      if (this.allowedTools.some(name => !listed.tools.some(tool => tool.name === name))) {
-        throw new BusinessToolError("SOURCE_ERROR", "MCP业务工具不完整，请检查后端服务版本");
-      }
-      this.definitions = listed.tools.filter(tool => this.allowedTools.includes(tool.name as BusinessToolName));
+      this.definitions = selectToolDefinitions(listed.tools, this.allowedTools);
     } catch (error) {
       await this.close();
       if (error instanceof BusinessToolError) throw error;
@@ -66,11 +89,7 @@ export class BusinessMcpClient {
 
   /** schema/说明直接来自MCP服务，客户端只筛选白名单并绑定Pi执行入口。 */
   definitionsFor(names: readonly BusinessToolName[]): Tool[] {
-    return names.map(name => {
-      const definition = this.definitions.find(tool => tool.name === name);
-      if (!definition) throw new BusinessToolError("TOOL_NOT_ALLOWED", "宿主未授权该工具");
-      return definition;
-    });
+    return selectToolDefinitions(this.definitions, this.definitions.map(tool => tool.name), names);
   }
 
   tools(execute: (name: BusinessToolName, args: Record<string, unknown>) => Promise<AgentToolResult>, visible = this.allowedTools): AgentTool[] {

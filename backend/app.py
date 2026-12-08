@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -26,11 +26,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .analysis import AnalysisError, provider
+from . import analysis
+from .risk_knowledge import extract_kb_for_text
+from .letter_versions import (SOURCE_LABELS, compute_text_diff, diff_summary, replace_selected_segment,
+                              rewrite_evidence, selected_segment_start, version_event)
 from .data_fetcher import data_fetcher_name
 from .docx_export import MIME_TYPE as DOCX_MEDIA_TYPE, build_risk_report_docx
 from .smartq_followup import is_smartq_followup_available
 from .models import (ROOT, Base, engine, SessionLocal, Organization, Indicator, Snapshot, Observation,
-                     Rule, AnalysisRun, RiskCase, Letter, LetterHistory, AuditLog, uid, now)
+                     Rule, AnalysisRun, RiskCase, Letter, LetterHistory, LetterRevisionEvent, AuditLog, uid, now)
 from .seed import seed_database
 from .run_cleanup import delete_analysis_run
 from .services import (
@@ -159,6 +163,26 @@ class RevisionPayload(Payload):
 
 class EditPayload(RevisionPayload):
     content: str = Field(min_length=1, max_length=30000)
+
+
+class RestorePayload(RevisionPayload):
+    target_revision: int = Field(ge=1)
+
+
+class RewritePayload(RevisionPayload):
+    selected_text: str = Field(min_length=1, max_length=4000)
+    instruction: str = Field(min_length=1, max_length=500)
+    occurrence_index: int = Field(default=0, ge=0)
+
+
+class FeedbackPayload(Payload):
+    event_id: str | None = None
+    revision: int | None = Field(default=None, ge=1)
+    rating: Literal["good", "bad"]
+    apply: bool = False
+    expected_revision: int | None = Field(default=None, ge=1)
+    note: str | None = None
+    occurrence_index: int = Field(default=0, ge=0)
 
 
 @app.get("/api/health")
@@ -481,6 +505,7 @@ def draft_letter(case_id: str):
         try:
             db.flush()
             db.add(LetterHistory(letter_id=letter.id, revision=1, content=letter.content, evidence_hash=letter.evidence_hash))
+            db.add(version_event(letter.id, 1, "ai_draft", "", letter.content))
             case.status = "draft"
             audit(db, "letter_drafted", letter.id, {"revision": 1})
             db.commit()
@@ -492,9 +517,41 @@ def draft_letter(case_id: str):
         return letter_dict(letter)
 
 
-def ensure_revision(letter: Letter, revision: int) -> None:
+def ensure_revision(letter: Letter, revision: int | None) -> None:
     if letter.revision != revision:
         raise HTTPException(409, "函件版本已变化，请刷新后重试")
+
+
+def locked_letter(db: Session, letter_id: str) -> Letter:
+    """串行化同一函件的反馈写入与旧归档事件补建。仅在短写事务之初调用。"""
+    if db.get_bind().dialect.name == "sqlite":
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+    letter = db.get(Letter, letter_id, with_for_update=True)
+    if not letter:
+        raise HTTPException(404, "函件不存在")
+    return letter
+
+
+def history_version(db: Session, letter_id: str, revision: int) -> LetterHistory:
+    row = db.scalar(select(LetterHistory).where(LetterHistory.letter_id == letter_id,
+                                               LetterHistory.revision == revision))
+    if not row:
+        raise HTTPException(404, f"函件版本 v{revision} 不存在")
+    return row
+
+
+def write_revision(db: Session, letter: Letter, expected_revision: int, content: str, evidence_hash: str) -> int:
+    """正文变更须使原审批失效，条件更新和历史快照与调用方的事件同事务提交。"""
+    revision = expected_revision + 1
+    result = db.execute(update(Letter).where(Letter.id == letter.id, Letter.revision == expected_revision,
+                                            Letter.status != "simulated_sent")
+                        .values(content=content, revision=revision, evidence_hash=evidence_hash,
+                                status="draft", approved_revision=None, approved_hash=None))
+    if result.rowcount != 1:
+        raise HTTPException(409, "函件已下发或被其他操作修改")
+    db.add(LetterHistory(letter_id=letter.id, revision=revision, content=content, evidence_hash=evidence_hash))
+    get_or_404(db, RiskCase, letter.case_id).status = "draft"
+    return revision
 
 
 def letter_content_hash(letter: Letter) -> str:
@@ -517,16 +574,142 @@ def edit_letter(letter_id: str, data: EditPayload):
         content = data.content.strip()
         if not content:
             raise HTTPException(422, "函件内容不能为空")
-        result = db.execute(update(Letter).where(Letter.id == letter_id, Letter.revision == data.expected_revision, Letter.status != "simulated_sent")
-                            .values(content=content, revision=data.expected_revision + 1, status="draft", approved_revision=None, approved_hash=None))
-        if result.rowcount != 1:
-            raise HTTPException(409, "函件已被其他操作修改")
-        db.add(LetterHistory(letter_id=letter_id, revision=data.expected_revision + 1, content=content, evidence_hash=letter.evidence_hash))
-        get_or_404(db, RiskCase, letter.case_id).status = "draft"
-        audit(db, "letter_edited", letter_id, {"revision": data.expected_revision + 1, "approval_invalidated": True})
+        before = letter.content
+        revision = write_revision(db, letter, data.expected_revision, content, letter.evidence_hash)
+        db.add(version_event(letter_id, revision, "manual_edit", before, content))
+        audit(db, "letter_edited", letter_id, {"revision": revision, "approval_invalidated": True})
         db.commit()
         db.refresh(letter)
         return letter_dict(letter)
+
+
+def event_dict(event: LetterRevisionEvent) -> dict:
+    fields = ("from_revision", "to_revision", "source_type", "selected_text", "instruction", "ai_proposed_text",
+              "final_text", "diff_ops", "rating", "feedback_note")
+    return {"event_id": event.id, "created_at": timestamp(event.created_at),
+            **{key: getattr(event, key) for key in fields}}
+
+
+@app.get("/api/letters/{letter_id}/versions")
+def letter_versions(letter_id: str):
+    """正文和时间取自不可变快照；旧版只有在首次反馈时才需要补写事件。"""
+    with SessionLocal() as db:
+        letter = get_or_404(db, Letter, letter_id)
+        rows = db.scalars(select(LetterHistory).where(LetterHistory.letter_id == letter_id)
+                          .order_by(LetterHistory.revision)).all()
+        events = db.scalars(select(LetterRevisionEvent).where(LetterRevisionEvent.letter_id == letter_id)
+                            .order_by(LetterRevisionEvent.created_at.desc(), LetterRevisionEvent.id.desc())).all()
+        by_revision = {ev.to_revision: ev for ev in events if ev.to_revision is not None}
+        versions = []
+        before = ""
+        for row in rows:
+            ev = by_revision.get(row.revision)
+            source = ev.source_type if ev else ("ai_draft" if row.revision == 1 else "manual_edit")
+            # 候选事件存的是选区差异，版本摘要统一基于相邻两篇正文。
+            summary = (diff_summary(ev.diff_ops) if ev and source != "ai_rewrite"
+                       else compute_text_diff(before, row.content)["summary"])
+            versions.append({"revision": row.revision, "content": row.content, "created_at": timestamp(row.created_at),
+                             "source_type": source, "source_label": SOURCE_LABELS[source], "diff_summary": summary,
+                             "event_id": ev.id if ev else None, "rating": ev.rating if ev else None,
+                             "feedback_note": ev.feedback_note if ev else None, "instruction": ev.instruction if ev else None})
+            before = row.content
+        return {"letter": letter_dict(letter), "versions": versions[::-1],
+                "feedback_events": [event_dict(ev) for ev in events if ev.source_type == "ai_rewrite" or ev.rating]}
+
+
+@app.get("/api/letters/{letter_id}/diff")
+def letter_diff(letter_id: str, from_rev: int, to_rev: int):
+    with SessionLocal() as db:
+        before = history_version(db, letter_id, from_rev)
+        after = history_version(db, letter_id, to_rev)
+        return {"letter_id": letter_id, "from_rev": from_rev, "to_rev": to_rev,
+                **compute_text_diff(before.content, after.content)}
+
+
+@app.post("/api/letters/{letter_id}/restore")
+def restore_letter(letter_id: str, data: RestorePayload):
+    with SessionLocal.begin() as db:
+        letter = locked_letter(db, letter_id)
+        ensure_revision(letter, data.expected_revision)
+        target = history_version(db, letter_id, data.target_revision)
+        before = letter.content
+        revision = write_revision(db, letter, data.expected_revision, target.content, target.evidence_hash)
+        db.add(version_event(letter_id, revision, "restore", before, target.content))
+        audit(db, "letter_restored", letter_id, {"revision": revision, "target_revision": data.target_revision})
+        return letter_dict(letter)
+
+
+@app.post("/api/letters/{letter_id}/ai-rewrite")
+def rewrite_letter(letter_id: str, data: RewritePayload):
+    instruction = data.instruction.strip()
+    with SessionLocal() as db:
+        letter = get_or_404(db, Letter, letter_id)
+        ensure_revision(letter, data.expected_revision)
+        if not instruction:
+            raise HTTPException(422, "改写指令不能为空")
+        try:
+            start = selected_segment_start(letter.content, data.selected_text, data.occurrence_index)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        case = get_or_404(db, RiskCase, letter.case_id)
+        window = max(0, min(start - (30000 - len(data.selected_text)) // 2, len(letter.content) - 30000))
+        context = letter.content[window:window + 30000]
+        org_name, evidence = case.org_name, rewrite_evidence(case)
+    # 模型等待不占用数据库连接。返回时复核版本，再留存候选。
+    rewritten = analysis.rewrite_letter_selection(org_name=org_name, selected_text=data.selected_text, instruction=instruction,
+                                                  surrounding_context=context, evidence=evidence,
+                                                  knowledge=extract_kb_for_text(f"{data.selected_text} {instruction}", limit=6))
+    diff = compute_text_diff(data.selected_text, rewritten)
+    with SessionLocal.begin() as db:
+        letter = locked_letter(db, letter_id)
+        ensure_revision(letter, data.expected_revision)
+        ev = LetterRevisionEvent(letter_id=letter_id, from_revision=letter.revision, source_type="ai_rewrite",
+                                 selected_text=data.selected_text, instruction=instruction,
+                                 ai_proposed_text=rewritten, diff_ops=diff["ops"])
+        db.add(ev)
+        db.flush()
+        return {"event_id": ev.id, "from_revision": letter.revision, "selected_text": data.selected_text,
+                "instruction": instruction, "rewritten_text": rewritten, "diff_ops": diff["ops"],
+                "summary": diff["summary"], "occurrence_index": data.occurrence_index}
+
+
+@app.post("/api/letters/{letter_id}/feedback")
+def letter_feedback(letter_id: str, data: FeedbackPayload):
+    if (data.event_id is None) == (data.revision is None):
+        raise HTTPException(422, "请指定一个改写事件或历史版本")
+    with SessionLocal.begin() as db:
+        letter = locked_letter(db, letter_id)
+        action = "letter_feedback_recorded"
+        if data.revision is not None:
+            history = history_version(db, letter_id, data.revision)
+            ev = db.scalar(select(LetterRevisionEvent).where(LetterRevisionEvent.letter_id == letter_id,
+                                                            LetterRevisionEvent.to_revision == data.revision))
+            if ev is None:
+                previous = history_version(db, letter_id, data.revision - 1).content if data.revision > 1 else ""
+                source = "manual_edit" if data.revision > 1 else "ai_draft"
+                ev = version_event(letter_id, data.revision, source, previous, history.content)
+                ev.created_at = history.created_at
+                db.add(ev)
+        else:
+            ev = db.get(LetterRevisionEvent, data.event_id)
+            if not ev or ev.letter_id != letter_id or ev.source_type != "ai_rewrite":
+                raise HTTPException(404, "该函件的改写事件不存在")
+            if data.apply and data.rating == "good":
+                ensure_revision(letter, data.expected_revision)
+                if ev.to_revision is not None or ev.from_revision != letter.revision:
+                    raise HTTPException(409, "改写候选所对应的版本已变化，请重新选择原文")
+                try:
+                    content = replace_selected_segment(letter.content, ev.selected_text, ev.ai_proposed_text,
+                                                       data.occurrence_index)
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+                ev.to_revision = write_revision(db, letter, letter.revision, content, letter.evidence_hash)
+                ev.final_text = ev.ai_proposed_text
+                action = "letter_ai_rewrite_accepted"
+        ev.rating, ev.feedback_note = data.rating, data.note
+        db.flush()
+        audit(db, action, letter_id, {"event_id": ev.id, "revision": ev.to_revision, "rating": ev.rating})
+        return {"letter": letter_dict(letter), "event": event_dict(ev)}
 
 
 @app.post("/api/letters/{letter_id}/approve")

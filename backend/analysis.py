@@ -117,6 +117,19 @@ def result_diagnostics(result: JsonObject) -> JsonObject | None:
     return _validate_diagnostics(diagnostics)
 
 
+def _letter_diagnostics(diagnostics: JsonObject | None) -> JsonObject | None:
+    """撰函成功和打回均沿用 Pi 已脱敏的轨迹，并统一展示模式与截断标记。"""
+    if diagnostics is None:
+        return None
+    result = dict(diagnostics)
+    runtime = result.get("runtime", {})
+    if runtime.get("mode") in {"model", "demo"}:
+        result.setdefault("mode", "pi-" + runtime["mode"])
+    if runtime.get("trace_truncated"):
+        result["truncated"] = True
+    return result
+
+
 class ProcessCleanupError(AnalysisError):
     """未确认后代进程停止；上层不得据此清除活动容器标志。"""
 
@@ -373,6 +386,18 @@ class PiAnalysisProvider:
         if not isinstance(answer, str) or not answer.strip() or len(answer) > 4000:
             raise AnalysisError("Pi 追问未返回有效答复。", diagnostics=diagnostics)
         by_id = {item["id"]: item for item in evidence}
+        if isinstance(ids, list) and len(ids) <= 16:
+            from .risk_knowledge import lookup_indicator_kb
+            for key in ids:
+                if (not isinstance(key, str) or not key.startswith("kb:")
+                        or not isinstance(result.get("read_knowledge_ids"), list)
+                        or key not in result["read_knowledge_ids"]):
+                    continue
+                name = key[3:]
+                cards = lookup_indicator_kb(names=[name], limit=1)["indicators"]
+                if cards and cards[0]["name"] == name:
+                    by_id[key] = {"id": key, "label": "指标知识库 · " + name, "source": "indicator_knowledge_v1",
+                                  "text": json.dumps(cards[0], ensure_ascii=False)}
         if (not isinstance(ids, list) or len(ids) > 16
                 or any(not isinstance(key, str) or key not in by_id for key in ids)
                 or len(set(ids)) != len(ids)):
@@ -386,13 +411,14 @@ class PiAnalysisProvider:
             setting = 'RISK_PI_LETTER_TIMEOUT_MS' if 'RISK_PI_LETTER_TIMEOUT_MS' in os.environ else 'RISK_PI_BATCH_TIMEOUT_MS'
             result = self._request({'operation': 'draft_risk_letter', 'brief': brief}, task_budget_ms(setting, '120000'))
         except AnalysisError as exc:
+            exc.diagnostics = _letter_diagnostics(exc.diagnostics)
             for event in reversed((exc.diagnostics or {}).get('trace', [])):
                 if event.get('tool') == 'submit_risk_letter' and event.get('error'):
                     reason = event['error'].get('message', '')
                     raise AnalysisError(f'{exc}；最近一次提交错误：{reason}', diagnostics=exc.diagnostics) from exc
             raise
         letter = result.get('letter')
-        diagnostics = result_diagnostics(result)
+        diagnostics = _letter_diagnostics(result_diagnostics(result))
         read_ids = result.get('read_evidence_ids')
         if not isinstance(read_ids, list) or any(not isinstance(ref, str) for ref in read_ids):
             raise AnalysisError('Pi 撰函缺少有效的本轮实查证据清单。', diagnostics=diagnostics)
@@ -403,7 +429,7 @@ class PiAnalysisProvider:
         mode = (diagnostics or {}).get('runtime', {}).get('mode')
         if mode not in {'model', 'demo'}:
             raise AnalysisError('Pi 撰函缺少运行模式。', diagnostics=diagnostics)
-        return {'letter': letter, 'diagnostics': {**diagnostics, 'mode': 'pi-' + mode},
+        return {'letter': letter, 'diagnostics': diagnostics,
                 'read_evidence_ids': read_ids}
 
     def synthesize_risks(self, knowledge_prompt: str, dimension_ids: list[str],
@@ -467,3 +493,24 @@ class PiAnalysisProvider:
 
 
 provider = PiAnalysisProvider()
+
+
+def rewrite_letter_selection(*, org_name: str, selected_text: str, instruction: str,
+                             surrounding_context: str, evidence: list[JsonObject], knowledge: JsonObject | None = None) -> str:
+    """仅向 Pi 提交本行社留存的有效观测和选段上下文，返回可直接替换的正文。"""
+    setting = "RISK_PI_LETTER_TIMEOUT_MS" if "RISK_PI_LETTER_TIMEOUT_MS" in os.environ else "RISK_PI_BATCH_TIMEOUT_MS"
+    try:
+        result = provider._request({
+            "operation": "rewrite_letter_selection", "org_name": org_name,
+            "selected_text": selected_text, "instruction": instruction,
+            "surrounding_context": surrounding_context, "evidence": evidence,
+            **({"knowledge": knowledge} if knowledge is not None else {}),
+        }, task_budget_ms(setting, "120000"))
+    except AnalysisError as exc:
+        exc.diagnostics = _letter_diagnostics(exc.diagnostics)
+        raise
+    diagnostics = _letter_diagnostics(result_diagnostics(result))
+    text = result.get("rewritten_text")
+    if not isinstance(text, str) or not text.strip() or (diagnostics or {}).get("mode") not in {"pi-demo", "pi-model"}:
+        raise AnalysisError("Pi 未返回有效的局部改写正文或运行模式。", diagnostics=diagnostics)
+    return text.strip()

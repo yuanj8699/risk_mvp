@@ -35,9 +35,10 @@ def chart(*rows):
 def test_stream_from_gap_to_scoped_history(api, scope):
     url, cases = scope
     data = {"case_id": cases["LS001"], "question": "这家行社的表外担保余额是多少？"}
+    other_balance = "98765432.19"
     def respond(_):
         return stream_reply(("message", f"message-{len(requests)}"), ("olapResult", chart(
-            ["甲农商银行", "LS001", "31.25万元"], ["乙农商银行", "LS002", "9800万元"])),
+            ["甲农商银行", "LS001", "31.25万元"], ["乙农商银行", "LS002", other_balance + "万元"])),
             ("errorInfo", "sample-secret upstream detail"), ("finish", {}))
 
     with protocol_endpoint(respond) as (requests, _):
@@ -53,7 +54,9 @@ def test_stream_from_gap_to_scoped_history(api, scope):
         assert meta["filtered_row_count"] == 1 and meta["record_count"] == 1
         assert "甲农商银行" in meta["rewritten_question"] and "2026" in meta["rewritten_question"]
         assert "31.25" in turn["answer"] and "仅供参考" in turn["answer"]
-        assert "9800" not in json.dumps(turn, ensure_ascii=False)
+        # 用可辨认的观测值及机构标识检查整个回答和轨迹，避免四位数误中时间戳或随机 ID。
+        serialized = json.dumps(turn, ensure_ascii=False)
+        assert all(marker not in serialized for marker in (other_balance, "乙农商银行", "LS002"))
         assert "sample-secret" not in json.dumps(turn)
         record, = turn["evidence"]
         assert record["source"] == "smartq" and re.fullmatch(r"smartq:[0-9a-f]{16}", record["id"])
@@ -74,7 +77,7 @@ def test_stream_from_gap_to_scoped_history(api, scope):
         assert follow["smartq"]["target_date"] == "2026-09-30"
         assert "表外担保" in next_query["userQuestion"] and "甲农商银行" in next_query["userQuestion"]
         other = good(api.post(url, json={**data, "case_id": cases["LS002"]}))
-        assert "9800" in other["answer"]
+        assert other_balance in other["answer"]
         other_query = json.loads(requests[2][-1])
         assert other_query["chatId"] != query["chatId"] and "appendedMessageId" not in other_query
 

@@ -239,6 +239,25 @@ class LetterHistory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class LetterRevisionEvent(Base):
+    """版本来源和改写反馈；未采纳的候选只有来源版本，没有目标版本。"""
+    __tablename__ = "letter_revision_events"
+    __table_args__ = (UniqueConstraint("letter_id", "to_revision", name="uq_letter_revision_event"),)
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=uid)
+    letter_id: Mapped[str] = mapped_column(ForeignKey("letters.id"), index=True)
+    from_revision: Mapped[int | None] = mapped_column(Integer)
+    to_revision: Mapped[int | None] = mapped_column(Integer)
+    source_type: Mapped[str] = mapped_column(String(30))
+    selected_text: Mapped[str | None] = mapped_column(Text)
+    instruction: Mapped[str | None] = mapped_column(Text)
+    ai_proposed_text: Mapped[str | None] = mapped_column(Text)
+    final_text: Mapped[str | None] = mapped_column(Text)
+    diff_ops: Mapped[list] = mapped_column(JSON, default=list)
+    rating: Mapped[str | None] = mapped_column(String(10))
+    feedback_note: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class AuditLog(Base):
     """与业务事务一起保存的操作记录，不存模型密钥或认证信息。"""
     __tablename__ = "audit_log"

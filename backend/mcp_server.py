@@ -17,6 +17,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware
 
 from . import services
+from .risk_knowledge import lookup_indicator_kb
 from .business_operations import read_operation, read_operation_scope
 from .query_budget import BudgetError
 
@@ -80,6 +81,12 @@ async def _call(operation, action):
 
 
 @mcp.tool(annotations=READ_ONLY)
+def lookup_indicator_knowledge(query: str = "", module: str | None = None, limit: int = 8) -> dict:
+    """按指标名、别名或模块查询指标定义、本行公式、风险传导与全局通则。"""
+    return lookup_indicator_kb(query=query, module=module, limit=limit)
+
+
+@mcp.tool(annotations=READ_ONLY)
 async def search_indicators(query: str = "", limit: int = 50, offset: int = 0) -> dict:
     """查指标目录、口径、单位、频率与排名信息；返回明确分页，不修改监测规则。"""
     return await _call("search_indicators", lambda _: services.search_indicators(query, limit, offset))
@@ -139,17 +146,12 @@ async def check_risk_rules() -> dict:
 
 @mcp.tool(annotations=READ_ONLY)
 async def run_verified_operator(operator: str, params: dict, focus_current_org: bool = True) -> dict:
-    """对冻结的全体可见行社做核验，默认显示汇总和本行社明细。不要传 org_ids。
+    """对冻结的全体可见行社做客观实测数据与趋势核验，默认显示汇总和本行社明细。不要传 org_ids。
 
+    仅支持以下两类核验，禁止调用其他全辖宏观、筛查或情景测算算子。
     consecutive_trend 传 indicator_id、n_periods 和 direction（up/down）。
     benchmark_deviation 传 indicator_id，baseline 默认 auto，可选 median。
-    bucket_distribution 传 indicator_id、升序切分点 bins；concentration_cr 传金额 indicator_id 和 top_n。
-    incremental_contribution 传增量 indicator_id 或 base_indicator_id、from_date、to_date。
-    metric_divergence 传 indicator_a、indicator_b 和 rule_type；threshold_combo 加 a_op/a_value/b_op/b_value，
-    quantile_opposite 加 a_side/b_side（top/bottom）和 a_pct/b_pct，spread 加 spread_op/spread_value。
-    stress_test 情景测算不生成实测：formula_id=npl_shock_provision_coverage 传 npl_balance_indicator_id、
-    provision_coverage_indicator_id、shock_type（pct/amount）、shock_value；rate_shock_bond_loss 传
-    bond_balance_indicator_id、duration_indicator_id、shift_bp。请先检查 status、coverage 和 assumptions。
+    请先检查 status 和 coverage。
     """
     from .risk_scans import run_letter_verified_operator
 

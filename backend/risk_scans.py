@@ -24,6 +24,7 @@ from .analysis import AnalysisError, provider, result_diagnostics
 from . import verification_layer
 from .data_fetcher import data_fetcher_name, get_data_fetcher
 from .metric_validator import validate_fetched_metrics
+from .letter_versions import version_event
 from .query_budget import _owner_is_dead
 from .run_cleanup import cleanup_failed_runs, delete_analysis_run
 from .models import (AnalysisRun, Indicator, Letter, LetterHistory, Organization, RiskCase,
@@ -32,6 +33,7 @@ from .risk_knowledge import DIMENSIONS, INDICATORS, get_knowledge_pack, get_risk
 from .risk_letter import evaluate_letter_rules
 from .services import ServiceError, freeze_context
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["全辖风险扫描"])
 
 
@@ -218,7 +220,7 @@ def _report_worker(sessions, bind, pool, run_id, org_id, regenerate):
             with worker_session() as db, db.begin():
                 _mark_report(_lock_scan(db, run_id), org_id, "failed", error=message)
         except (_ReportStorageClosed, HTTPException, SQLAlchemyError):
-            logging.getLogger(__name__).debug("无法写回已失效的扫描任务 %s/%s", run_id, org_id, exc_info=True)
+            logger.debug("无法写回已失效的扫描任务 %s/%s", run_id, org_id, exc_info=True)
 
 
 def _enqueue_reports(sessions, bind, pool, run_id, jobs):
@@ -246,8 +248,8 @@ def _public(run):
     return {"id": run.id, "status": run.status, "snapshot_id": run.snapshot_id,
             "created_at": run.created_at.isoformat(), "summary": run.summary,
             "selection": {key: value for key, value in run.selection.items()
-                          if key not in {"archive_metadata", "auto_report_owner"}},
-            **(run.selection.get("risk_scan_result") or {})}
+                          if key not in {"archive_metadata", "auto_report_owner", "identity"}},
+            "letter_failures": {}, **(run.selection.get("risk_scan_result") or {})}
 
 
 def _run(db, run_id):
@@ -307,12 +309,17 @@ def fetched_from_scan_archive(db, run):
             "source_totals": totals, "visibility": validation["visibility"]}
 
 
+LETTER_ALLOWED_OPERATORS = frozenset({"consecutive_trend", "benchmark_deviation"})
+
+
 def run_letter_verified_operator(db, run, case, operator, params, focus_current_org=True):
-    """先用完整归档做核验，再裁剪展示；保留全辖覆盖、分桶和集中度的统计口径。"""
+    """按完整归档核验多期趋势或全辖对标，默认只展示本行社明细。"""
     from .risk_letter import add_verified_formal_displays
 
     if case.run_id != run.id:
         raise ServiceError("SCOPE_VIOLATION", "风险事项不属于本次扫描")
+    if operator not in LETTER_ALLOWED_OPERATORS:
+        raise ServiceError("INVALID_ARGUMENT", "单家行社正式风险报告仅开放 consecutive_trend（多期趋势）与 benchmark_deviation（全辖对标）两类核验算子；全辖宏观或筛查类算子不用于单家公文。")
     if params.get("org_ids") is not None:
         raise ServiceError("INVALID_ARGUMENT", "撰函核验固定使用扫描全体行社，请移除 org_ids，通过 focus_current_org 聚焦结果")
     fetched = fetched_from_scan_archive(db, run)
@@ -323,16 +330,7 @@ def run_letter_verified_operator(db, run, case, operator, params, focus_current_
         return result
     own = {row["evidence_id"] for row in case.evidence}
     result["evidence_ids"] = [ref for ref in result["evidence_ids"] if ref in own]
-    if operator == "bucket_distribution":
-        for row in result["rows"]:
-            row["evidence_ids"] = [ref for ref in row["evidence_ids"] if ref in own]
-            if "org_ids" in row:
-                row["org_ids"] = [org for org in row["org_ids"] if org == case.org_id]
-    elif operator == "concentration_cr":
-        for row in result["rows"]:
-            row["top_orgs"] = [org for org in row["top_orgs"] if org["org_id"] == case.org_id]
-    else:
-        result["rows"] = [row for row in result["rows"] if row["org_id"] == case.org_id]
+    result["rows"] = [row for row in result["rows"] if row["org_id"] == case.org_id]
     return result
 
 
@@ -401,7 +399,7 @@ def _matches(row, rule):
     kind, op = rule.get("type"), rule.get("op")
     if kind == "rank":
         return (row.get("population") == 82 and row.get("rank_scope") == "province_societies"
-                and row.get("rank") is not None and row["rank"] >= int(rule.get("value", 72)))
+                and row.get("rank") is not None and row["rank"] >= rule["value"])
     value = Decimal(str(row["value"]))
     target = Decimal(str(rule.get("value", 0)))
     return {">": lambda: value > target, "<": lambda: value < target,
@@ -443,7 +441,7 @@ def screen(fetched, definitions, dimension_ids, validation):
         if "credit_risk" in dimension_ids and a and b and all(r.get("usable") and r.get("value") is not None and Decimal(r["value"]) > 0 for r in (a, b)):
             for row in (a, b):
                 signals.append({"evidence_id": row["evidence_id"], "indicator_id": row["indicator_id"],
-                                "dimension_id": "credit_risk", "aspect": "不良贷款余额与不良率双升、新形成不良增加",
+                                "dimension_id": "credit_risk", "aspect": definitions[row["indicator_id"]]["aspect"],
                                 "role": "direct_judge", "reason": "不良余额和不良率增量均为正（内置参考筛查口径）"})
         if signals:
             # 候选包携带触发指标和关联背景的代表期次；完整观测另存档。
@@ -466,13 +464,40 @@ def screen(fetched, definitions, dimension_ids, validation):
     return candidates, by_org, history
 
 
-@router.post("/risk-scans")
-def create_scan(data: ScanInput):
+def synthesis_knowledge_prompt(selected, mapping, candidates, topic=""):
+    """归并只传本次可执行的指标配置，以及命中或参与核心直判的知识卡。"""
+    pack = get_knowledge_pack(selected)
+    bound = [item for item in mapping.values() if item["source_status"] == "available"]
+    triggered = {signal["indicator_id"] for candidate in candidates for signal in candidate["signals"]}
+    card_names = {item["kb_name"] for item in bound if item["indicator_id"] in triggered or (
+        item["reference_rules"] and any(item["dimension_roles"].get(dim) == "direct_judge" for dim in selected))}
+    config_fields = ("indicator_id", "name", "metric_kind", "aspect", "reference_rules")
+    card_fields = ("name", "aliases", "availability", "calculation", "bank_calculation", "risk_and_transmission",
+                   "core_standards", "scope_boundaries")
+    payload = {"dimensions": pack["dimensions"], "global_rules": pack["global_rules"],
+               "instructions": pack["instructions"],
+               "indicators": [{**{key: item[key] for key in config_fields},
+                               "dimension_roles": {dim: role for dim, role in item["dimension_roles"].items()
+                                                   if dim in selected}} for item in bound],
+               "kb_cards": [{key: card[key] for key in card_fields if key in card}
+                            for card in pack["kb_cards"] if card["name"] in card_names]}
+    if topic:
+        payload["focus_note"] = topic
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+@router.post("/risk-scans", name="create_scan")
+def create_scan_http(data: ScanInput):
+    return create_scan(data)
+
+
+def create_scan(data: ScanInput, identity: dict | None = None):
+    """内部调用可传入可信身份；本地扫描只在相同身份下复用。"""
     if data.auto_generate_reports:
         _auto_report_limit()
     external = data_fetcher_name() == "quickbi"
     try:
-        fetcher = get_data_fetcher()
+        fetcher = get_data_fetcher(identity=identity) if identity else get_data_fetcher()
     except (ValueError, OSError) as exc:
         raise HTTPException(422, f"取数器配置错误：{exc}") from exc
     with SessionLocal() as db:
@@ -490,9 +515,10 @@ def create_scan(data: ScanInput):
             raise HTTPException(422, "请选择有效且不重复的风险面")
         selected = sorted(selected)
         topic = " ".join(data.focus_note.split())
+        identity_fields = {"identity": identity} if identity else {}
         key = hashlib.sha256(json.dumps({"kind": "risk_scan_v1", "snapshot": snapshot.id, "dimensions": selected,
                                          "topic": topic, "scope": scope, "agent": provider.cache_identity,
-                                         "knowledge": get_knowledge_pack(selected)},
+                                         "knowledge": get_knowledge_pack(selected), **identity_fields},
                                         sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         # QuickBI 同一业务日期可修订，身份的可见范围也能变化；每次请求均重新取证。
         if external:
@@ -518,7 +544,8 @@ def create_scan(data: ScanInput):
                 context["org_scope"] = []
             run = AnalysisRun(id=run_id, run_key=key, snapshot_id=snapshot.id, status="running", summary={},
                               rule_snapshot=[], selection={"kind": "risk_scan", "task_context": context,
-                              "dimension_ids": selected, "focus_note": topic, "attempt": 1, "mode": provider.mode})
+                              "dimension_ids": selected, "focus_note": topic, "attempt": 1, "mode": provider.mode,
+                              **identity_fields})
             db.add(run)
         try:
             db.commit()
@@ -536,21 +563,11 @@ def create_scan(data: ScanInput):
         fetched = fetcher.fetch({**context, "org_scope": scope}, mapping.keys())
         if external:
             context = {**context, "org_scope": [org["org_id"] for org in fetched["organizations"]]}
-            mapping = {key: {**item, "source_status": "available" if key in available else "missing_source"}
-                       for key, item in mapping.items()}
+        mapping = {key: {**item, "source_status": "available" if key in available else "missing_source"}
+                   for key, item in mapping.items()}
         validation = validate_fetched_metrics(fetched, mapping)
         candidates, by_org, history = screen(fetched, mapping, selected, validation)
-        knowledge = get_knowledge_pack(selected)
-        # 模型每批只需要筛查口径与风险映射，不重复传输完整业务表长字段。
-        prompt = json.dumps({"dimensions": knowledge["dimensions"], "instructions": knowledge["instructions"],
-                             "indicators": [{k: item.get(k) for k in
-                                             ("indicator_id", "name", "metric_kind", "dimension_roles", "aspect", "reference_rules")}
-                                            for item in knowledge["indicators"]],
-                             "risk_mapping": [{k: item.get(k) for k in
-                                               ("point", "aspect", "letter_indicator", "indicator_ids", "risk_problem")}
-                                              for item in knowledge["risk_mapping"]]}, ensure_ascii=False)
-        if topic:
-            prompt += "\n本次用户补充关注：" + topic
+        prompt = synthesis_knowledge_prompt(selected, mapping, candidates, topic)
         model_validation = {key: validation[key] for key in ("total_org_count", "covered_org_count",
                             "available_indicator_count", "missing_source", "missing_count", "stale_count",
                             "unit_mismatch_count", "reminders")}
@@ -698,6 +715,22 @@ def _generate_report(sessions, run_id, org_id, regenerate, *, automatic=False):
     try:
         content, diagnostics = compose_risk_letter_with_trace(case)
     except AnalysisError as exc:
+        logger.warning("风险报告生成失败 run_id=%s org_id=%s org_name=%s regenerate=%s error=%s",
+                       run_id, org_id, case.org_name, regenerate, str(exc))
+        failure_record = {**(getattr(exc, "diagnostics", None) or {}), "org_id": org_id, "org_name": case.org_name,
+                          "error": str(exc), "regenerate": bool(regenerate), "updated_at": datetime.now(timezone.utc).isoformat()}
+        try:
+            with sessions() as db, db.begin():
+                run = _lock_scan(db, run_id)
+                stored_case = db.get(RiskCase, case.id)
+                stored_case.analysis = {**stored_case.analysis, "letter_failure": failure_record}
+                result = run.selection["risk_scan_result"]
+                failures = {**result.get("letter_failures", {}), org_id: failure_record}
+                run.selection = {**run.selection, "risk_scan_result": {**result, "letter_failures": failures}}
+        except Exception as storage_error:
+            # 诊断写入是独立事务，失败时仍需向调用方返回原撰函错误。
+            logger.warning("风险报告失败记录写入失败 run_id=%s org_id=%s error_type=%s",
+                           run_id, org_id, type(storage_error).__name__)
         raise HTTPException(502, str(exc)) from exc
     evidence_hash = hash_json({"triggered": case.evidence, "queried": []})
     with sessions() as db, db.begin():
@@ -720,13 +753,18 @@ def _generate_report(sessions, run_id, org_id, regenerate, *, automatic=False):
             db.add(letter)
         db.flush()
         db.add(LetterHistory(letter_id=letter.id, revision=letter.revision, content=content, evidence_hash=evidence_hash))
+        db.add(version_event(letter.id, letter.revision, "ai_draft", existing["content"] if existing else "", content))
         stored_case.status = "draft"
         record = {**diagnostics, "revision": letter.revision, "org_id": org_id,
                   "org_name": case.org_name, "updated_at": datetime.now(timezone.utc).isoformat()}
-        stored_case.analysis = {**stored_case.analysis, "letter_diagnostics": record}
+        analysis = {**stored_case.analysis, "letter_diagnostics": record}
+        analysis.pop("letter_failure", None)
+        stored_case.analysis = analysis
         result = run.selection["risk_scan_result"]
         drafts = {**result.get("letter_drafts", {}), org_id: record}
-        run.selection = {**run.selection, "risk_scan_result": {**result, "letter_drafts": drafts}}
+        failures = dict(result.get("letter_failures", {}))
+        failures.pop(org_id, None)
+        run.selection = {**run.selection, "risk_scan_result": {**result, "letter_drafts": drafts, "letter_failures": failures}}
         if automatic:
             _mark_report(run, org_id, "completed", letter.revision)
         return {**letter_dict(letter), "diagnostics": record}

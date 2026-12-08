@@ -205,7 +205,9 @@ def _observation(raw: dict, org: dict, metric: str, entry: dict, target: str, sn
 class QuickBiOlapFetcher:
     """按已装载的指标字典查询长表或宽表。仅缓存元数据及成功的日期 fid，身份相关的数据每次单独读取。"""
 
-    def __init__(self, client: QuickBiClient | None = None, *, org_file=None, dict_file=None):
+    def __init__(self, client: QuickBiClient | None = None, *, org_file=None, dict_file=None,
+                 identity: dict | None = None):
+        self.identity = identity
         self.client = client or QuickBiClient()
         self.bindings = load_quickbi_bindings(dict_file)
         self.org_directory = _org_directory(org_file or os.getenv("RISK_QUICKBI_ORG_FILE"))

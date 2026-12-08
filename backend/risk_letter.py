@@ -1,4 +1,4 @@
-﻿"""按单家行社归档观测提供只读取证、规则研判和正式提示函的宿主复核。"""
+"""按单家行社归档观测提供只读取证、规则研判和正式提示函的宿主复核。"""
 from calendar import monthrange
 from collections import defaultdict
 from datetime import date
@@ -8,39 +8,56 @@ import re
 
 from .analysis import AnalysisError, provider
 from . import risk_knowledge as knowledge
+from . import verification_primitives as primitives
 
 
 FORBIDDEN = re.compile(
     r'[\r\n<>|]|[0-9a-f]{32}|[a-z]+_[a-z0-9_]+|TEST_METRIC_|'
     r'(?<![a-z])(?:rank|population|value|indicator|rows|evidence|usable|operator|params|snapshot)(?![a-z])|'
     r'（测试草稿）|(?:成因分析|核查建议|证据|原始指标记录)[：:]|待核】', re.I)
+SPECULATIVE_PROSE = re.compile(
+    r'(?:情景|压力)测算|假设情景|情景推演|压力情景|模拟推演|不构成实测(?:结果)?|仅为假设|并非实际观测|'
+    r'在[^。；，]{0,24}假设下|假定[^。；，]{0,20}(?:维持不变|保持不变|增加|上升|下降)')
+STAT_JARGON = re.compile(r'全辖分位核验|(?:分位反向|反向分位)组合|(?:最低|最高)\s*\d+(?:\.\d+)?[%％]\s*区间')
+FACT_SECTION_INFERENCE = re.compile(
+    r'并非单期波动|并非偶然|需结合[^。；，]{0,24}(?:核实|核查|排查)|(?:具体成因|成因|原因)(?:尚)?待核实|有待核实|尚待核实')
 NUMERALS = '一二三四五六七八'
 NUMBERING_PREFIX = re.compile(
     r'^\s*(?:[（(]?[一二三四五六七八九十\d]+[）)]|[一二三四五六七八九十\d]+(?:、|[.．](?!\d)))\s*')
 OVERVIEW_IDS = ('TEST_METRIC_001', 'TEST_METRIC_002', 'TEST_METRIC_004',
                 'TEST_METRIC_005', 'TEST_METRIC_010', 'deposit_growth')
 COMPARE = {'<': operator.lt, '<=': operator.le, '>': operator.gt, '>=': operator.ge, '==': operator.eq}
-PROSE_DECIMAL = re.compile(
-    r'(?<![a-zA-Z0-9_.])(?P<value>[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{3,})(?P<unit>%|％|个?百分点)')
+PROSE_NUMBER = r'(?<![a-zA-Z0-9_.])(?P<value>[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)'
+PROSE_DECIMAL = re.compile(PROSE_NUMBER + r'(?P<unit>%|％|个?百分点)')
+PROSE_MONEY = re.compile(PROSE_NUMBER + r'(?P<unit>亿元|万元|元)(?!以上|以下|以内|及)')
+
+RATE_UNITS = ('%', '％', '百分点', '个百分点')
+MONEY_UNITS = ('元', '万元', '亿元')
 
 
-def format_formal_display(value, unit, value_display):
-    """从原值一次舍入到公文精度；计数等其他量纲沿用原展示。"""
-    if unit not in ('%', '％', '百分点', '个百分点', '万元', '元'):
+def format_formal_display(value, unit, value_display, *, signed=False):
+    """金额按原值的绝对量级选单位，再按公文精度舍入；其他量纲沿用原展示。"""
+    if unit in MONEY_UNITS:
+        yuan = primitives.convert_unit(value, unit, '元')
+        unit = '亿元' if yuan.copy_abs() >= Decimal('100000000') else '万元'
+        amount = primitives.convert_unit(yuan, '元', unit)
+        grouping = ','
+    elif unit in RATE_UNITS:
+        amount = Decimal(str(value))
+        grouping = ''
+    else:
         return value_display
-    amount = Decimal(str(value))
-    places = 4 if unit.endswith('百分点') and 0 < amount.copy_abs() < Decimal('0.005') else 2
     with localcontext() as ctx:
         ctx.rounding = ROUND_HALF_UP
-        grouping = ',' if unit in ('万元', '元') else ''
-        formatted = format(amount, f'{grouping}.{places}f')
-    return formatted + unit
+        formatted = format(amount, f'{grouping}.2f')
+    if formatted in ('0.00', '-0.00'):
+        return '0.00' + unit
+    return ('+' if signed and amount > 0 else '') + formatted + unit
 
 
 def _formal_prose(match):
     value, unit = match.group('value', 'unit')
-    display = format_formal_display(value.replace(',', ''), unit, match.group())
-    return ('+' if value.startswith('+') else '') + display
+    return format_formal_display(value.replace(',', ''), unit, match.group(), signed=value.startswith('+'))
 
 
 def add_verified_formal_displays(result, indicators):
@@ -137,6 +154,13 @@ def _dimension_title(ident, hint=None):
     return knowledge.DIMENSIONS.get(ident, {}).get('title') or hint or '其他风险'
 
 
+def _card_fields(spec):
+    """保持知识卡原文，关联指标名称供撰函时定向补查。"""
+    return {key: spec.get(key, [] if key == 'related_indicators' else '')
+            for key in ('definition', 'calculation', 'risk_and_transmission', 'related_indicators',
+                        'core_standards', 'scope_boundaries', 'bank_calculation')}
+
+
 def _metric_details(row, dimension_id=None, context=None):
     spec = knowledge.INDICATORS.get(row['indicator_id'], {})
     context = context or {}
@@ -144,8 +168,8 @@ def _metric_details(row, dimension_id=None, context=None):
     dim = dimension_id or context.get('dimension_id') or row.get('dimension_id') or next(iter(dimensions), '')
     aspect = _clean(context.get('aspect') or row.get('aspect') or spec.get('aspect') or row['indicator_name'])
     return {**row, 'dimension_id': dim, 'dimension_title': _dimension_title(dim, context.get('dimension_title') or row.get('dimension_title') or aspect),
-            'aspect': aspect,
-            'meaning': _clean(spec.get('meaning') or spec.get('interpretation') or spec.get('definition')),
+            'aspect': aspect, **_card_fields(spec),
+            'meaning': _clean(spec.get('definition')),
             'check_suggestion': _clean(spec.get('check_suggestion') or context.get('check_suggestion'))}
 
 
@@ -163,6 +187,25 @@ def _scan_context(case):
         if (issue['dimension_id'], issue.get('aspect')) not in seen_groups:
             signals.extend({**issue, 'evidence_id': ref} for ref in issue.get('evidence_ids', []))
     return signals
+
+
+def _derived_display(value, unit, signed=False):
+    return format_formal_display(value, unit, primitives.format_value(value, unit, signed=signed), signed=signed)
+
+
+def _history_change(first, last):
+    """用原值计算变化，比率按百分点、正基期金额另算增幅。"""
+    unit = last['unit']
+    rate = unit in RATE_UNITS
+    change = (primitives.delta_points(last['value'], first['value'], unit='pp') if rate
+              else primitives.diff(last['value'], first['value']))
+    change_unit = '个百分点' if rate else unit
+    result = {'from_date': first['data_date'], 'to_date': last['data_date'],
+              'change': str(change), 'unit': change_unit, 'formal_display': _derived_display(change, change_unit, signed=True)}
+    if not rate and Decimal(first['value']) > 0:
+        growth = primitives.growth(last['value'], first['value'], as_pct=True)
+        result.update(growth_pct=str(growth), growth_formal_display=_derived_display(growth, '%', signed=True))
+    return result
 
 
 def fetch_org_metrics_for_case(case, dimension_id=None, indicator_ids=None, keyword=None, include_history=False):
@@ -194,6 +237,13 @@ def fetch_org_metrics_for_case(case, dimension_id=None, indicator_ids=None, keyw
             continue
         if include_history:
             metric['history'] = sorted(series[ident], key=lambda r: r['data_date'])
+            periods = metric['history']
+            if len(periods) >= 2:
+                summary = {'period_count': len(periods), 'from_date': periods[0]['data_date'],
+                           'to_date': periods[-1]['data_date'], 'latest_change': _history_change(*periods[-2:])}
+                if len(periods) >= 3:
+                    summary['cumulative_change'] = _history_change(periods[0], periods[-1])
+                metric['history_summary'] = summary
             refs.extend(r['evidence_id'] for r in metric['history'])
         metrics.append(metric)
         refs.append(row['evidence_id'])
@@ -222,6 +272,31 @@ def _evaluate(condition, current):
     return {ident} if matched else None
 
 
+def _threshold_analysis(rule, row):
+    """直接阈值取自规则条件，资本逼近底线按10.5%计算安全余量。"""
+    when = rule['when']
+    if rule['rule_id'] in ('profit_decline', 'npl_double_rise', 'funds_npl'):
+        return {}
+    when = next((part for part in when.get('all', [when])
+                 if part.get('indicator_id') == row['indicator_id']), {})
+    if rule['rule_id'] == 'capital_near_floor':
+        target, direction = str(when['value']), 'gte'
+    elif when.get('indicator_id') == row['indicator_id'] and when['op'] in ('<', '<=', '>', '>='):
+        target = str(when['value'])
+        direction = 'gte' if when['op'].startswith('<') else 'lte'
+    else:
+        return {}
+    result = primitives.gap_to_target(row['value'], target, direction=direction)
+    unit = row['unit']
+    gap_unit = '个百分点' if unit in ('%', '％') else unit
+    analysis = {'target': target, 'target_formal_display': _derived_display(target, unit),
+                'direction': direction, 'met': result['met']}
+    for key in ('gap', 'shortfall'):
+        analysis[key] = str(result[key])
+        analysis[key + '_formal_display'] = _derived_display(result[key], gap_unit)
+    return {"gap_to_target": analysis}
+
+
 def _rules_for_case(case, current):
     clues, cautions, signals = [], [], []
     refs, suppressed = [], {}
@@ -232,7 +307,7 @@ def _rules_for_case(case, current):
             continue
         row = _metric_details(current[ident])
         related = [_metric_details(current[k]) for k in sorted(ids - {ident})]
-        clues.append({**row, 'rule_id': rule['rule_id'], 'label': rule['label'],
+        clues.append({**row, **_threshold_analysis(rule, row), 'rule_id': rule['rule_id'], 'label': rule['label'],
                       'check_suggestion': rule.get('check_suggestion') or row['check_suggestion'],
                       'related_metrics': related})
         refs.extend([row['evidence_id'], *(r['evidence_id'] for r in related)])
@@ -269,7 +344,25 @@ def _rules_for_case(case, current):
         signals.append({**metric, 'label': label})
         refs.append(row['evidence_id'])
     return {'mandatory_p0_clues': clues, 'scan_signals': signals, 'cautions': cautions,
-            'evidence_ids': list(dict.fromkeys(refs))}
+            'evidence_ids': list(dict.fromkeys(refs)), 'global_rules': knowledge.get_global_rules(),
+            'knowledge_cards': _letter_cards(clues, signals)}
+
+
+def _letter_cards(clues, signals):
+    """汇集触发指标、复合规则支撑指标与一层关联指标的知识卡。"""
+    cards = {}
+    related_names = set()
+    condition_metrics = [row for clue in clues for row in clue['related_metrics']]
+    for row in [*clues, *signals, *condition_metrics]:
+        spec = knowledge.INDICATORS.get(row['indicator_id'])
+        if spec:
+            cards[spec['name']] = {'name': spec['name'], 'indicator_id': row['indicator_id'], **_card_fields(spec)}
+            related_names.update(spec.get('related_indicators', []))
+    for name in sorted(related_names - cards.keys()):
+        spec = knowledge.get_card_by_name(name)
+        if spec:
+            cards[name] = {'name': name, **_card_fields(spec)}
+    return list(cards.values())
 
 
 def evaluate_letter_rules(case):
@@ -292,7 +385,7 @@ def _brief(case, current, observed, rules):
     for row in rules['scan_signals']:
         dimensions[row['dimension_id']] = row['dimension_title']
     return dict(run_id=case.run_id, org_id=case.org_id, org_name=org, region_name=case.region_name,
-                data_date=day.isoformat(),
+                data_date=day.isoformat(), global_rules=rules['global_rules'], knowledge_cards=rules['knowledge_cards'],
                 period_label=f'{day.year}年{day.month}月末' if day.day == monthrange(day.year, day.month)[1] else _chinese_date(day),
                 issue_date=_chinese_date(date.today()), business_overview=[current[k] for k in OVERVIEW_IDS if k in current],
                 available_dimensions=[{'dimension_id': k, 'dimension_title': v} for k, v in sorted(dimensions.items())],
@@ -309,7 +402,9 @@ def build_letter_brief(case):
 
 
 def validate_letter(brief, letter, read_evidence_ids, cautions=()):
-    """对跨进程提交重新执行正文、实测白名单、本轮已读证据和 P0 覆盖检查。"""
+    """先确认跨进程数据可解析，再一次报告正文、引用、底线覆盖和防误报问题。"""
+    issues = []
+
     def require(condition, message):
         if not condition:
             raise AnalysisError('风险提示函：' + message)
@@ -317,45 +412,77 @@ def validate_letter(brief, letter, read_evidence_ids, cautions=()):
     def fields(obj, names):
         require(isinstance(obj, dict) and set(obj) == set(names.split()), '结构字段不符：' + names)
 
-    def text(value, empty=False):
-        require(isinstance(value, str) and (empty or value.strip()) and not FORBIDDEN.search(value),
-                '正文为空或包含内部标记、哈希或排版控制字符')
+    def text(value, field, empty=False, fact_only=False):
+        require(isinstance(value, str), f'{field} 正文须为字符串')
+        if (not empty and not value.strip()) or FORBIDDEN.search(value):
+            issues.append(f'{field} 正文为空或包含内部标记、哈希或排版控制字符')
+        for pattern, reason in ((STAT_JARGON, '请使用客观数据与源表排名。'),
+                                (SPECULATIVE_PROSE, '正文不得包含情景/压力测算或假设推演口径。'),
+                                (FACT_SECTION_INFERENCE, '风险现状段仅客观陈述数据与发展趋势，不得包含推断或核查口径。')):
+            if pattern is FACT_SECTION_INFERENCE and not fact_only:
+                continue
+            hits = list(dict.fromkeys(m.group() for m in pattern.finditer(value)))
+            if hits:
+                issues.append(f'{field} 命中“{"”、“".join(hits)}”，{reason}')
         for guard in cautions:
-            require(not any(re.search(p, value) for p in guard['forbidden_patterns']), guard['message'])
+            if any(re.search(p, value) for p in guard['forbidden_patterns']):
+                issues.append(f"{field} 表述与本期良性防误报口径冲突：{guard['message']}")
 
     allowed = set(brief['allowed_evidence_ids'])
     require(isinstance(read_evidence_ids, (list, tuple, set, frozenset))
             and all(isinstance(item, str) for item in read_evidence_ids), '缺少本轮实查证据清单')
     read = set(read_evidence_ids) | {row['evidence_id'] for row in brief['business_overview']}
 
-    def refs(ids):
-        require(isinstance(ids, list) and ids and all(isinstance(ref, str) for ref in ids)
-                and len(ids) == len(set(ids)), '证据须为非空且不重复的引用')
-        require(set(ids) <= allowed, '引用超出本行社实测白名单')
-        require(set(ids) <= read, '先查后引：含本轮尚未实查的观测')
+    def refs(ids, field):
+        require(isinstance(ids, list) and all(isinstance(ref, str) for ref in ids),
+                f'{field} 证据须为非空且不重复的引用（字符串列表）')
+        cited = set(ids)
+        if not ids or len(ids) != len(cited):
+            issues.append(f'{field} 证据须为非空且不重复的引用')
+        if outside := cited - allowed:
+            issues.append(f'{field} 引用超出本行社实测白名单：' + '、'.join(sorted(outside)))
+        if unread := (cited & allowed) - read:
+            issues.append(f'{field} 先查后引：含本轮尚未实查的观测：' + '、'.join(sorted(unread)))
 
     fields(letter, 'title recipient opening overview risk_sections suggestions closing_requirement appendix_evidence_ids')
     for key in ('title', 'recipient', 'opening', 'overview', 'closing_requirement'):
-        text(letter[key], key == 'overview' and not brief['business_overview'])
-    require(letter['title'] == f"关于{brief['org_name']}{brief['period_label']}经营与风险情况的风险提示函"
-            and letter['recipient'] == brief['org_name'] + '：', '标题、主送机构或期次不符')
+        text(letter[key], key, key == 'overview' and not brief['business_overview'],
+             fact_only=key in ('opening', 'overview'))
+    if (letter['title'] != f"关于{brief['org_name']}{brief['period_label']}经营与风险情况的风险提示函"
+            or letter['recipient'] != brief['org_name'] + '：'):
+        issues.append('标题、主送机构或期次不符')
     sections, suggestions = letter['risk_sections'], letter['suggestions']
-    require(isinstance(sections, list) and 1 <= len(sections) <= 4, '风险段须为1至4段')
-    require(isinstance(suggestions, list) and 1 <= len(suggestions) <= 5, '整改建议须为1至5条')
+    require(isinstance(sections, list), '风险段须为1至4段')
+    require(isinstance(suggestions, list), '整改建议须与风险段一一对应（建议须为列表）')
+    if not 1 <= len(sections) <= 4:
+        issues.append('风险段须为1至4段')
+    if len(suggestions) != len(sections):
+        issues.append(f'整改建议须与风险段一一对应（当前风险段{len(sections)}段、建议{len(suggestions)}条）')
     cited = set()
-    for section in sections:
+    for index, section in enumerate(sections):
         fields(section, 'heading body evidence_ids')
-        refs(section['evidence_ids'])
+        refs(section['evidence_ids'], f'risk_sections[{index}].evidence_ids')
         cited.update(section['evidence_ids'])
-    require(set(brief['mandatory_p0_evidence_ids']) <= cited, '正文遗漏P0底线实测引用')
-    for advice in suggestions:
+        text(section['heading'], f'risk_sections[{index}].heading', fact_only=True)
+        text(section['body'], f'risk_sections[{index}].body', fact_only=True)
+    if missing := set(brief['mandatory_p0_evidence_ids']) - cited:
+        issues.append('正文遗漏P0底线实测引用：' + '、'.join(sorted(missing)))
+    for index, advice in enumerate(suggestions):
         fields(advice, 'heading body')
-    for item in [*sections, *suggestions]:
-        text(item['heading'])
-        text(item['body'])
+        text(advice['heading'], f'suggestions[{index}].heading')
+        text(advice['body'], f'suggestions[{index}].body')
     appendix = letter['appendix_evidence_ids']
-    require(isinstance(appendix, list) and 1 <= len(appendix) <= 18, '附表须含1至18项实测引用')
-    refs(appendix)
+    require(isinstance(appendix, list), '附表须含1至18项实测引用')
+    if not 1 <= len(appendix) <= 18:
+        issues.append('附表须含1至18项实测引用')
+    refs(appendix, 'appendix_evidence_ids')
+
+    if len(issues) == 1:
+        raise AnalysisError('风险提示函：' + issues[0])
+    if issues:
+        details = '\n'.join(f'{i}. {issue}' for i, issue in enumerate(issues, 1))
+        raise AnalysisError(f'风险提示函：提交未通过，共发现 {len(issues)} 项问题，请一次全部修正后再提交：\n'
+                            f'{details}\n（若缺实查引用请先补调 fetch_org_metrics；修正时请保留已覆盖的 P0 底线。）')
 
 
 def _render(brief, structured, rows):
@@ -370,16 +497,27 @@ def _render(brief, structured, rows):
             heading = NUMBERING_PREFIX.sub('', item['heading']).rstrip('。')
             parts.append(f"（{NUMERALS[index]}）{heading}。{item['body']}")
     closing = NUMBERING_PREFIX.sub('', structured['closing_requirement'])
-    parts.extend([f"（{NUMERALS[len(structured['suggestions'])]}）{closing}", '特此函告。',
+    parts.extend([closing, '特此函告。',
                   '风险管理部\n' + brief['issue_date'], '附表：主要监测指标实测情况一览表'])
     table = ['| 监测指标 | 本期实测 | 全辖排名 | 数据日期 |', '| --- | --- | --- | --- |']
+    displays = {ref: format_formal_display(row['value'], row['unit'], row['value_display'])
+                for ref, row in rows.items()}
     for ref in structured['appendix_evidence_ids']:
         row = rows[ref]
         rank = f"第 {row['rank']} / {row['population']} 名" if row['rank'] else '—'
-        display = format_formal_display(row['value'], row['unit'], row['value_display'])
-        table.append(f"| {row['indicator_name']} | {display} | {rank} | {row['data_date']} |")
+        table.append(f"| {row['indicator_name']} | {displays[ref]} | {rank} | {row['data_date']} |")
+
+    # 原值略低于一亿元时可显示为 10,000.00万元，正文照录实测展示时须保留原分档。
+    rounded_limits = {'10,000.00万元', '-10,000.00万元'}.intersection(displays.values())
+
+    def format_prose_money(match):
+        if match.group().lstrip('+') in rounded_limits:
+            return match.group()
+        return _formal_prose(match)
+
     # 编号、日期及表格的结构化列不参加正文的数值替换。
     body = PROSE_DECIMAL.sub(_formal_prose, '\n\n'.join(parts[2:]))
+    body = PROSE_MONEY.sub(format_prose_money, body)
     return '\n\n'.join([*parts[:2], body, '\n'.join(table)])
 
 
@@ -402,6 +540,9 @@ def compose_risk_letter_with_trace(case) -> tuple[str, dict]:
         raise AnalysisError('当期有效观测未达到突出风险条件，不生成提示函。')
     brief = _brief(case, current, observed, rules)
     result = provider.draft_risk_letter(brief)
-    validate_letter(brief, result['letter'], result['read_evidence_ids'], rules['cautions'])
+    try:
+        validate_letter(brief, result['letter'], result['read_evidence_ids'], rules['cautions'])
+    except AnalysisError as exc:
+        raise AnalysisError(str(exc), diagnostics=result['diagnostics']) from exc
     return _render(brief, result['letter'], observed), result['diagnostics']
 

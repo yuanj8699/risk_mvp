@@ -27,16 +27,17 @@ test("成功执行、读回结果后只回复文字，允许限预算补交一�
     return { path: "result.json", truncated: false, content: JSON.stringify(report) };
   });
   const env = { RISK_PYTHON_EXECUTABLE: "python", RISK_PROJECT_ROOT: process.cwd() };
-  for (const [index, fallback] of ["submit", "text", "execute_again", "budget"].entries()) {
+  for (const [index, fallback] of ["submit", "correct", "text", "execute_again", "budget"].entries()) {
     let turns = 0;
     const streamFn = async (model, context) => {
       turns++;
       if (turns === 1) return toolStream(model, "execute_python", {});
       if (turns === 2) return toolStream(model, "read_task_file", { path: "result.json" });
-      if (turns === 4) {
+      if (turns >= 4) {
         assert.ok(context.messages.some(m => m.role === "user" && String(m.content).includes("调用 submit_exploration")));
-        if (fallback === "submit") return toolStream(model, "submit_exploration", {
-          ...report, execution_ids: ["exe"], result_file: "result.json",
+        if (fallback === "correct" && turns === 4) return toolStream(model, "submit_exploration", {});
+        if (fallback === "submit" || fallback === "correct") return toolStream(model, "submit_exploration", {
+          ...report, findings: JSON.stringify(report.findings), execution_ids: ["exe"], result_file: "result.json",
         });
         if (fallback === "execute_again") return toolStream(model, "execute_python", {});
       }
@@ -47,14 +48,15 @@ test("成功执行、读回结果后只回复文字，允许限预算补交一�
       return text;
     };
     const promise = runRequest(request, { env, streamFn, limits: { requests: fallback === "budget" ? 3 : 6 } });
-    if (fallback === "submit") {
+    const expectedTurns = fallback === "budget" ? 3 : fallback === "correct" ? 5 : 4;
+    if (fallback === "submit" || fallback === "correct") {
       const result = await promise;
       assert.deepEqual(result.findings, report.findings);
-      assert.equal(result.runtime.requests, 4);
+      assert.equal(result.runtime.requests, expectedTurns);
     } else {
       await assert.rejects(promise, { code: fallback === "budget" ? "BUDGET_EXCEEDED" : "INVALID_OUTPUT" });
     }
-    assert.equal(turns, fallback === "budget" ? 3 : 4);
+    assert.equal(turns, expectedTurns);
     assert.equal(executions, index + 1, "每个任务最多执行一次 Python");
   }
 });

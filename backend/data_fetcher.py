@@ -103,9 +103,9 @@ def data_fetcher_name() -> str:
     return mode
 
 
-def get_data_fetcher() -> DataFetcher:
+def get_data_fetcher(identity: dict | None = None) -> DataFetcher:
     """每次扫描独立持有身份及元数据缓存，避免在不同会话间共享查询结果。"""
     if data_fetcher_name() == "quickbi":
         from .quickbi_adapter import QuickBiOlapFetcher
-        return QuickBiOlapFetcher()
+        return QuickBiOlapFetcher(identity=identity)
     return LocalSnapshotFetcher()

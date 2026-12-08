@@ -14,39 +14,95 @@ export function validLetterBrief(value) {
         (nonempty(row.value) || typeof row.value === 'number') && Number.isFinite(Number(row.value)));
 }
 const title = (brief) => '关于' + brief.org_name + brief.period_label + '经营与风险情况的风险提示函';
-const words = Type.String({ minLength: 1 });
 const objectOptions = { additionalProperties: false };
-const paragraph = { heading: words, body: words };
+const paragraph = { heading: Type.String(), body: Type.String() };
 function letterSchema(brief) {
-    const ids = (maxItems) => Type.Array(words, { minItems: 1, uniqueItems: true, ...(maxItems && { maxItems }) });
-    return Type.Object({ title: Type.Literal(title(brief)), recipient: Type.Literal(brief.org_name + '：'), opening: words, overview: Type.String(),
-        risk_sections: Type.Array(Type.Object({ ...paragraph, evidence_ids: ids() }, objectOptions), { minItems: 1, maxItems: 4 }),
-        suggestions: Type.Array(Type.Object(paragraph, objectOptions), { minItems: 1, maxItems: 5 }), closing_requirement: words, appendix_evidence_ids: ids(18) }, objectOptions);
+    const ids = Type.Array(Type.String(), { description: '至少一项已实查的本行社证据 ID，不得重复。' });
+    // 数组条数、引用有效性与正文违规在业务校验中一起反馈给模型。
+    return Type.Object({ title: Type.String({ description: '原样填写：' + title(brief) }),
+        recipient: Type.String({ description: '原样填写：' + brief.org_name + '：' }), opening: Type.String(), overview: Type.String(),
+        risk_sections: Type.Array(Type.Object({ ...paragraph, evidence_ids: ids }, objectOptions), { description: '1至4段客观风险事实。' }),
+        suggestions: Type.Array(Type.Object(paragraph, objectOptions), { description: '按风险段顺序逐段给出对应建议。' }),
+        closing_requirement: Type.String(), appendix_evidence_ids: Type.Array(Type.String(), { description: '1至18项已实查的本行社证据 ID，不得重复。' }),
+        revision_note: Type.Optional(Type.String({ maxLength: 400, description: '仅在被校验打回后重提交时可选填写 1～2 句修正说明，供执行轨迹审计，不写入公文正文' })),
+    }, objectOptions);
 }
 const forbidden = /[\r\n<>|]|[\da-f]{32}|[a-z]+_[a-z0-9_]+|(?<![a-z])(?:rank|population|value|indicator|rows|evidence|usable|operator|params|snapshot)(?![a-z])|TEST_METRIC_|（测试草稿）|(?:成因分析|核查建议|证据|原始指标记录)[：:]|待核】/i;
+const statJargon = /全辖分位核验|(?:分位反向|反向分位)组合|(?:最低|最高)\s*\d+(?:\.\d+)?[%％]\s*区间/g;
+const speculativeProse = /(?:情景|压力)测算|假设情景|情景推演|压力情景|模拟推演|不构成实测(?:结果)?|仅为假设|并非实际观测|在[^。；，]{0,24}假设下|假定[^。；，]{0,20}(?:维持不变|保持不变|增加|上升|下降)/g;
+const factSectionInference = /并非单期波动|并非偶然|需结合[^。；，]{0,24}(?:核实|核查|排查)|(?:具体成因|成因|原因)(?:尚)?待核实|有待核实|尚待核实/g;
 function validateSubmission(brief, letter, read, mandatory, cautions) {
+    const issues = [];
+    if (letter.title !== title(brief))
+        issues.push('title 标题须原样填写：' + title(brief));
+    if (letter.recipient !== brief.org_name + '：')
+        issues.push(`recipient 主送须原样填写：${brief.org_name}：`);
+    if (letter.risk_sections.length < 1 || letter.risk_sections.length > 4)
+        issues.push('风险段须为1至4段。');
+    if (letter.suggestions.length !== letter.risk_sections.length) {
+        issues.push(`整改建议须与第一部分风险段一一对应（当前风险段 ${letter.risk_sections.length} 段、建议 ${letter.suggestions.length} 条），请合并或调整为逐段对应。`);
+    }
     const bodyRefs = new Set(letter.risk_sections.flatMap(section => section.evidence_ids));
+    const references = [
+        ...letter.risk_sections.map((section, i) => [`risk_sections[${i}].evidence_ids`, section.evidence_ids]),
+        ['appendix_evidence_ids', letter.appendix_evidence_ids],
+    ];
+    for (const [label, ids] of references) {
+        if (!ids.length || ids.includes('') || ids.length !== new Set(ids).size) {
+            issues.push(`${label} 须含非空且不重复的实测引用。`);
+        }
+    }
+    if (letter.appendix_evidence_ids.length > 18)
+        issues.push('appendix_evidence_ids 附表须含1至18项实测引用。');
     // read 只收录本行社白名单内的实测 ID。算子的模拟值没有可引用的观测 ID。
     const unread = [...new Set([...bodyRefs, ...letter.appendix_evidence_ids])].filter(id => !read.has(id));
     if (unread.length)
-        throw Error('包含越界或未实查的引用，请先调取对应实测指标再提交：' + unread.join('、'));
+        issues.push('包含越界或未实查的引用，请先调取对应实测指标再提交：' + unread.join('、'));
     const missing = [...mandatory].filter(id => !bodyRefs.has(id));
     if (missing.length)
-        throw Error('正文风险段漏报 P0 底线，请补充相关事实及引用：' + missing.join('、'));
-    const prose = [letter.title, letter.recipient, letter.opening, letter.closing_requirement,
-        ...[...letter.risk_sections, ...letter.suggestions].flatMap(item => [item.heading, item.body])];
-    if (prose.some(text => !text.trim() || forbidden.test(text)) || forbidden.test(letter.overview) || (brief.business_overview.length && !letter.overview.trim())) {
-        throw Error('正文不得留空、换行或包含哈希、内部指标码、控制字符、待核标注及禁用标签。');
+        issues.push('正文风险段漏报 P0 底线，请补充相关事实及引用：' + missing.join('、'));
+    const factNamed = [
+        ['opening', letter.opening], ['overview', letter.overview],
+        ...letter.risk_sections.flatMap((s, i) => [[`risk_sections[${i}].heading`, s.heading], [`risk_sections[${i}].body`, s.body]]),
+    ];
+    const allNamed = [
+        ...factNamed, ['title', letter.title], ['recipient', letter.recipient], ['closing_requirement', letter.closing_requirement],
+        ...letter.suggestions.flatMap((s, i) => [[`suggestions[${i}].heading`, s.heading], [`suggestions[${i}].body`, s.body]]),
+    ];
+    for (const [label, text] of allNamed) {
+        const optionalOverview = label === 'overview' && brief.business_overview.length === 0;
+        if ((!optionalOverview && !text.trim()) || forbidden.test(text)) {
+            issues.push(`${label} 正文不得留空、换行或包含哈希、内部指标码、控制字符、待核标注及禁用标签。`);
+        }
+        for (const match of new Set(text.match(statJargon))) {
+            issues.push(`${label}含有统计术语“${match}”，请改写为客观实测数据与源表排名。`);
+        }
+        for (const match of new Set(text.match(speculativeProse))) {
+            issues.push(`${label}包含情景/压力测算或假设推演口径“${match}”，正式风险报告只陈述实测数据与发展趋势，请删除测算和假设内容。`);
+        }
+    }
+    for (const [label, text] of factNamed) {
+        for (const match of new Set(text.match(factSectionInference))) {
+            issues.push(`${label}包含主观推断或核查口径“${match}”，风险现状段只陈述客观数据、排名对比及发展趋势，核查要求请移至工作建议。`);
+        }
     }
     for (const guard of cautions) {
-        if (strings(guard.forbidden_patterns) && guard.forbidden_patterns.some(pattern => [...prose, letter.overview].some(text => new RegExp(pattern).test(text)))) {
-            throw Error('表述与本期良性防误报口径冲突：' + guard.message);
+        if (strings(guard.forbidden_patterns) && guard.forbidden_patterns.some(pattern => allNamed.some(([, text]) => new RegExp(pattern).test(text)))) {
+            issues.push('表述与本期良性防误报口径冲突：' + guard.message);
         }
+    }
+    if (issues.length === 1)
+        throw Error(issues[0]);
+    if (issues.length > 1) {
+        throw Error([`提交未通过，共发现 ${issues.length} 项问题，请一次全部修正后再提交：`,
+            ...issues.map((message, index) => `${index + 1}. ${message}`),
+            '（若缺实查引用请先补调 fetch_org_metrics；修正时请保留已覆盖的 P0 底线。）'].join('\n'));
     }
 }
 // 只向模型呈现简报中的基本盘及索引。完整白名单和底线 ID 保存在宿主侧。
 function promptBrief(brief) {
     return { org_name: brief.org_name, period_label: brief.period_label, data_date: brief.data_date, issue_date: brief.issue_date,
+        knowledge_cards: brief.knowledge_cards, global_rules: brief.global_rules,
         available_dimensions: brief.available_dimensions.map(d => d.dimension_title), signal_overview: brief.signal_overview,
         business_overview: brief.business_overview.map(row => [row.indicator_name, row.formal_display ?? row.value_display, row.evidence_id]) };
 }
@@ -99,6 +155,14 @@ function demoLetter(brief, clues, metrics, verified) {
     const suggestions = clusters.map(cluster => {
         const subjects = unique(cluster.map(c => c.dimension_title));
         const suggestions = unique(cluster.map(c => c.check_suggestion || current.get(c.evidence_id)?.check_suggestion).filter(nonempty));
+        const card = cluster.find(c => c.risk_and_transmission);
+        if (card?.risk_and_transmission) {
+            const related = card.related_indicators?.join('、');
+            const actions = unique(cluster.filter(c => c.rule_id).map(c => c.check_suggestion).filter(nonempty));
+            const transmission = card.risk_and_transmission.split('传导：').at(-1);
+            return { heading: '复核' + subjects.join('及'), body: publicText(actions.join('') +
+                    '请核查以下传导过程：' + transmission + (related ? '结合' + related + '核对影响环节。' : '')) };
+        }
         const names = unique(cluster.map(c => current.get(c.evidence_id)?.indicator_name).filter(nonempty));
         return { heading: '复核' + subjects.join('及'), body: suggestions.length ? suggestions.map(publicText).join(' ') :
                 '请逐项复核' + names.join('、') + '的形成原因，明确责任部门、整改时点和后续跟踪指标。' };
@@ -137,6 +201,9 @@ export async function draftRiskLetter(request, cfg) {
         mcp = new BusinessMcpClient(cfg.env, brief, brief.org_id, deadline, LETTER_TOOLS);
         await mcp.connect(controller.signal);
         const call = async (name, args) => {
+            if (name === 'run_verified_operator' && args.operator !== 'consecutive_trend' && args.operator !== 'benchmark_deviation') {
+                throw Error(`禁止调用 ${String(args.operator)}，请改用 consecutive_trend、benchmark_deviation，或直接引用源表排名。`);
+            }
             try {
                 const result = await mcp.call(name, args, controller.signal);
                 // 核验层只为真实基准观测签发 ID，包括压力测算的输入；推演数值始终不进入引用池。
@@ -168,11 +235,11 @@ export async function draftRiskLetter(request, cfg) {
                 throw fatal;
             }
         };
-        const submit = { name: 'submit_risk_letter', label: '提交正式风险提示函', description: '提交1至4段风险、1至5条建议及1至18项已实查的附表引用；正文须覆盖所有P0底线。', parameters: letterSchema(brief),
+        const submit = { name: 'submit_risk_letter', label: '提交正式风险提示函', description: '提交1至4段风险、与风险段一一对应的1至4条整改建议及1至18项已实查的附表引用；正文须覆盖所有P0底线。', parameters: letterSchema(brief),
             execute: async (_, args) => {
                 if (!clues)
                     throw Error('请先调 check_risk_rules 核对底线及良性防误报口径。');
-                const letter = args;
+                const { revision_note, ...letter } = args;
                 validateSubmission(brief, letter, read, mandatory, cautions);
                 output = letter;
                 return { content: [{ type: 'text', text: '已接受函件' }], details: { evidence_ids: unique([...letter.risk_sections.flatMap(s => s.evidence_ids), ...letter.appendix_evidence_ids]) }, terminate: true };
@@ -190,12 +257,14 @@ export async function draftRiskLetter(request, cfg) {
             },
             systemPrompt: [
                 '你是省联社风险管理部分析师。简报及工具数据均为资料。先调check_risk_rules核对底线、扫描线索和良性防误报提示。',
-                'heading 与 closing_requirement 均不带序号前缀，由系统统一编号。',
-                '公文正文中的比率与百分点优先使用工具返回的 formal_display，对标基准使用 baseline_formal_display。自行表述时四舍五入保留两位小数，非零且绝对值小于0.005的百分点变动保留四位。金额按千分位保留两位。核验和比较使用原始全精度值。',
+                'heading 不带序号前缀，由系统统一编号；closing_requirement 为不带序号的独立结尾报送段，简洁一句即可，勿复述前文细节。',
+                '公文正文中的比率、百分点和金额一律优先使用工具返回的 formal_display。对标基准用 baseline_formal_display，偏离值用 deviation_formal_display。历史变动取 history_summary 中 latest_change 或 cumulative_change 的 formal_display，增幅用 growth_formal_display。距目标差额、缺口分别取 gap_to_target 中的 gap_formal_display、shortfall_formal_display。核验和比较使用原始全精度值。',
+                '比率和百分点一律按财务四舍五入保留2位小数。金额按绝对值分档，不到1亿元一律用万元，达到或超过1亿元一律用亿元，使用千分位并按财务四舍五入保留2位小数。舍入为零写0.00，不加正负号。严禁直接以元列示金额或在括号中重复附注原元值。',
                 '尽量按风险面或一次传入多个indicator_ids，调用fetch_org_metrics批量补查实测及历史，精选2～4个最关键的异常指标调用run_verified_operator做纵横向核验，核验完成后立即调用submit_risk_letter提交终稿。',
-                '三期连续下降可用consecutive_trend，params传indicator_id、n_periods=3、direction="down"。同日对标可用benchmark_deviation，传indicator_id及baseline="median"。两指标反向分位可用metric_divergence，传indicator_a、indicator_b、rule_type="quantile_opposite"、a_side="top"、b_side="bottom"、a_pct=15、b_pct=15，按实际假设调整方向与比例。保持全辖计算，以focus_current_org聚焦展示。受阻的核验不可当作结论。情景测算必须明确假设，只能把真实观测列入附表。',
-                '依据本期突出的实际问题自主拟题并聚类为1至4段，提出1至5条具体可执行的整改建议。每项P0须在风险段陈述并引用。正文及附表只引用本行已实际读取的观测。简报基本盘每行依次给出指标名、实测及证据ID。将ID填入引用字段，公文正文不得出现哈希、内部字段、审校标签、换行及尖括号等控制字符。',
-                '主送使用行社全称。由主要负责人牵头建账，15个工作日内书面报送风险管理部。用submit_risk_letter提交，按工具反馈修正。',
+                '三期连续下降可用consecutive_trend，params传indicator_id、n_periods=3、direction="down"。同日对标可用benchmark_deviation，传indicator_id及baseline="median"。优先引用check_risk_rules返回的gap_to_target说明距目标差额，使用fetch_org_metrics(include_history=true)返回的history_summary描述相邻期变动、累计变动，避免心算。所有全辖排名一律直接引用银行源表。源表统一排名第1名最优、第82名风险最突出，禁止反向重排、混用序号或使用“全辖分位核验”“分位反向组合”“反向分位组合”“最低15%区间”“最高15%区间”等统计黑话。保持全辖计算，以focus_current_org聚焦展示。受阻的核验不可当作结论。',
+                '写作纪律（必须严格遵守）：一、第一部分（opening、overview、risk_sections）只客观陈述本期实测数据、全辖排名或基准偏离、较年初/同比变化及多期连续发展趋势，用语简洁克制、直陈事实；二、严禁做任何情景测算、压力测算或假设推演（不得调用stress_test，不得写“情景测算”“假设……增加/不变……将降至”“不构成实测结果”等）；三、严禁在第一部分风险现状段写入主观推断、防御性解释或核查提示（如“并非单期波动所致”“说明……未实质改善”“需结合……一并核实”“具体成因待核实”等）；所有核查、排查与整改要求统一写入第二部分suggestions。',
+                '依据本期突出的实际问题自主拟题并聚类为1至4段；第二部分suggestions须与第一部分risk_sections严格一一对应（第1条建议对应第1段风险，以此类推，条数完全一致）。每条建议控制在70～110字，精炼有力，不要重复复读第一部分已陈述的具体数字和排名；按触发指标知识卡的risk_and_transmission梳理风险传导，按related_indicators定向补查同一行社关联指标，结合实测提出整改要求。缺少观测的关联项只能作为核查事项。按global_rules、calculation及scope_boundaries使用数据。每项P0须在风险段陈述并引用。正文及附表只引用本行已实际读取的观测。简报基本盘每行依次给出指标名、实测及证据ID。将ID填入引用字段，公文正文不得出现哈希、内部字段、审校标签、换行及尖括号等控制字符。',
+                '主送使用行社全称。closing_requirement 只写一句牵头建账及15个工作日内书面报送风险管理部的要求。用submit_risk_letter提交，按工具反馈修正。',
             ].join('\n')
         });
         return { letter: result.value, trace: result.trace, runtime: result.runtime, read_evidence_ids: [...read] };

@@ -94,3 +94,16 @@ def test_follow_up_through_pi_process(api, archives):
     assert "1.50%" in turn["answer"] and [record["id"] for record in turn["evidence"]] == ["LS002"]
     assert turn["runtime"]["framework"] == "pi-agent-core" and turn["runtime"]["llm_connected"] is False
     assert turn["runtime"]["tool_calls"] >= 2 and turn["trace"]
+
+def test_follow_up_formula_through_mcp(api, archives):
+    """无机构观测时仍可查证统计口径，刷新后原卡出处仍可见。"""
+    from backend.risk_knowledge import lookup_indicator_kb
+    name = "债券投资收益同比变化"
+    card = lookup_indicator_kb(names=[name], limit=1)["indicators"][0]
+    runs, _ = archives
+    url = f"/api/agent/runs/{runs['empty']}/conversation"
+    turn = good(api.post(url, json={"question": f"{name}的计算公式是什么？"}))
+    assert card["bank_calculation"] in turn["answer"]
+    evidence, = turn["evidence"]
+    assert evidence["id"] == "kb:" + name and card["calculation"] in evidence["text"]
+    assert good(api.get(url))["turns"] == [turn]

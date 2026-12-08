@@ -1,0 +1,1486 @@
+{
+  "dimensions": {
+    "credit_risk": {
+      "title": "信用风险防控",
+      "module": "信用风险防控"
+    },
+    "capital_and_buffer": {
+      "title": "资本管理与风险抵补能力",
+      "module": "资本管理与风险抵补能力"
+    },
+    "treasury_risk": {
+      "title": "资金业务与市场风险管控",
+      "module": "资金业务与市场风险管控"
+    },
+    "liquidity_risk": {
+      "title": "流动性风险管理",
+      "module": "流动性风险管理"
+    },
+    "rural_micro_positioning": {
+      "title": "支农支小定位与票据业务",
+      "module": "支农支小定位与票据业务"
+    },
+    "key_business_mgmt": {
+      "title": "重点业务与新型风险管理",
+      "module": "重点业务与新型风险管理"
+    }
+  },
+  "indicator_bindings": [
+    {
+      "number": 1,
+      "indicator_id": "TEST_METRIC_001",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "资产总额",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk",
+        "capital_and_buffer",
+        "treasury_risk",
+        "liquidity_risk",
+        "rural_micro_positioning",
+        "key_business_mgmt"
+      ],
+      "dimension_roles": {
+        "credit_risk": "explain_change",
+        "capital_and_buffer": "context",
+        "treasury_risk": "explain_change",
+        "liquidity_risk": "explain_change",
+        "rural_micro_positioning": "explain_change",
+        "key_business_mgmt": "explain_change"
+      }
+    },
+    {
+      "number": 2,
+      "indicator_id": "TEST_METRIC_002",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "资产总额比年初增幅",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk",
+        "capital_and_buffer",
+        "treasury_risk",
+        "liquidity_risk",
+        "rural_micro_positioning",
+        "key_business_mgmt"
+      ],
+      "dimension_roles": {
+        "credit_risk": "explain_change",
+        "capital_and_buffer": "context",
+        "treasury_risk": "explain_change",
+        "liquidity_risk": "explain_change",
+        "rural_micro_positioning": "explain_change",
+        "key_business_mgmt": "explain_change"
+      }
+    },
+    {
+      "number": 3,
+      "indicator_id": "TEST_METRIC_003",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "资产总额同比增幅",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk",
+        "capital_and_buffer",
+        "treasury_risk",
+        "liquidity_risk",
+        "rural_micro_positioning",
+        "key_business_mgmt"
+      ],
+      "dimension_roles": {
+        "credit_risk": "context",
+        "capital_and_buffer": "context",
+        "treasury_risk": "context",
+        "liquidity_risk": "context",
+        "rural_micro_positioning": "context",
+        "key_business_mgmt": "context"
+      }
+    },
+    {
+      "number": 4,
+      "indicator_id": "TEST_METRIC_004",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "各项贷款余额（人行）",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk",
+        "capital_and_buffer",
+        "treasury_risk",
+        "liquidity_risk",
+        "rural_micro_positioning",
+        "key_business_mgmt"
+      ],
+      "dimension_roles": {
+        "credit_risk": "explain_change",
+        "capital_and_buffer": "context",
+        "treasury_risk": "explain_change",
+        "liquidity_risk": "explain_change",
+        "rural_micro_positioning": "explain_change",
+        "key_business_mgmt": "explain_change"
+      }
+    },
+    {
+      "number": 5,
+      "indicator_id": "TEST_METRIC_005",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "各项贷款余额（人行）比年初增幅",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk",
+        "capital_and_buffer",
+        "treasury_risk",
+        "liquidity_risk",
+        "rural_micro_positioning",
+        "key_business_mgmt"
+      ],
+      "dimension_roles": {
+        "credit_risk": "explain_change",
+        "capital_and_buffer": "context",
+        "treasury_risk": "explain_change",
+        "liquidity_risk": "explain_change",
+        "rural_micro_positioning": "explain_change",
+        "key_business_mgmt": "explain_change"
+      }
+    },
+    {
+      "number": 6,
+      "indicator_id": "TEST_METRIC_006",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "各项贷款余额（人行）同比增幅",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk",
+        "capital_and_buffer",
+        "treasury_risk",
+        "liquidity_risk",
+        "rural_micro_positioning",
+        "key_business_mgmt"
+      ],
+      "dimension_roles": {
+        "credit_risk": "explain_change",
+        "capital_and_buffer": "context",
+        "treasury_risk": "explain_change",
+        "liquidity_risk": "explain_change",
+        "rural_micro_positioning": "explain_change",
+        "key_business_mgmt": "explain_change"
+      }
+    },
+    {
+      "number": 7,
+      "indicator_id": "TEST_METRIC_007",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "负债总额",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk",
+        "capital_and_buffer",
+        "treasury_risk",
+        "liquidity_risk",
+        "rural_micro_positioning",
+        "key_business_mgmt"
+      ],
+      "dimension_roles": {
+        "credit_risk": "context",
+        "capital_and_buffer": "context",
+        "treasury_risk": "context",
+        "liquidity_risk": "context",
+        "rural_micro_positioning": "context",
+        "key_business_mgmt": "context"
+      }
+    },
+    {
+      "number": 8,
+      "indicator_id": "TEST_METRIC_008",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "负债总额比年初增幅",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk",
+        "capital_and_buffer",
+        "treasury_risk",
+        "liquidity_risk",
+        "rural_micro_positioning",
+        "key_business_mgmt"
+      ],
+      "dimension_roles": {
+        "credit_risk": "context",
+        "capital_and_buffer": "context",
+        "treasury_risk": "context",
+        "liquidity_risk": "context",
+        "rural_micro_positioning": "context",
+        "key_business_mgmt": "context"
+      }
+    },
+    {
+      "number": 9,
+      "indicator_id": "TEST_METRIC_009",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "负债总额同比增幅",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk",
+        "capital_and_buffer",
+        "treasury_risk",
+        "liquidity_risk",
+        "rural_micro_positioning",
+        "key_business_mgmt"
+      ],
+      "dimension_roles": {
+        "credit_risk": "context",
+        "capital_and_buffer": "context",
+        "treasury_risk": "context",
+        "liquidity_risk": "context",
+        "rural_micro_positioning": "context",
+        "key_business_mgmt": "context"
+      }
+    },
+    {
+      "number": 10,
+      "indicator_id": "TEST_METRIC_010",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "各项存款余额（人行）",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk",
+        "capital_and_buffer",
+        "treasury_risk",
+        "liquidity_risk",
+        "rural_micro_positioning",
+        "key_business_mgmt"
+      ],
+      "dimension_roles": {
+        "credit_risk": "context",
+        "capital_and_buffer": "context",
+        "treasury_risk": "context",
+        "liquidity_risk": "context",
+        "rural_micro_positioning": "context",
+        "key_business_mgmt": "context"
+      }
+    },
+    {
+      "number": 11,
+      "indicator_id": "deposit_growth",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "各项存款余额（人行）比年初增幅",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk",
+        "capital_and_buffer",
+        "treasury_risk",
+        "liquidity_risk",
+        "rural_micro_positioning",
+        "key_business_mgmt"
+      ],
+      "dimension_roles": {
+        "credit_risk": "context",
+        "capital_and_buffer": "context",
+        "treasury_risk": "context",
+        "liquidity_risk": "context",
+        "rural_micro_positioning": "context",
+        "key_business_mgmt": "context"
+      }
+    },
+    {
+      "number": 12,
+      "indicator_id": "TEST_METRIC_012",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "各项存款余额（人行）同比增幅",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk",
+        "capital_and_buffer",
+        "treasury_risk",
+        "liquidity_risk",
+        "rural_micro_positioning",
+        "key_business_mgmt"
+      ],
+      "dimension_roles": {
+        "credit_risk": "context",
+        "capital_and_buffer": "context",
+        "treasury_risk": "context",
+        "liquidity_risk": "context",
+        "rural_micro_positioning": "context",
+        "key_business_mgmt": "context"
+      }
+    },
+    {
+      "number": 13,
+      "indicator_id": "TEST_METRIC_013",
+      "unit": "%",
+      "metric_kind": "rate",
+      "quickbi_name": "资本充足率",
+      "kb_name": "资本充足率",
+      "ranking": true,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 14,
+      "indicator_id": "TEST_METRIC_014",
+      "unit": "百分点",
+      "metric_kind": "delta",
+      "kb_name": "资本充足率比年初增长点",
+      "ranking": true,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 15,
+      "indicator_id": "TEST_METRIC_015",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "一级资本充足率",
+      "ranking": true,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 16,
+      "indicator_id": "TEST_METRIC_016",
+      "unit": "百分点",
+      "metric_kind": "delta",
+      "kb_name": "一级资本充足率比年初增长点",
+      "ranking": true,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 17,
+      "indicator_id": "TEST_METRIC_017",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "核心一级资本充足率",
+      "ranking": true,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 18,
+      "indicator_id": "TEST_METRIC_018",
+      "unit": "百分点",
+      "metric_kind": "delta",
+      "kb_name": "核心一级资本充足率比年初增长点",
+      "ranking": true,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 23,
+      "indicator_id": "TEST_METRIC_023",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "五级不良贷款余额",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 24,
+      "indicator_id": "TEST_METRIC_024",
+      "unit": "万元",
+      "metric_kind": "delta",
+      "kb_name": "五级不良贷款余额比年初增量",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 25,
+      "indicator_id": "TEST_METRIC_025",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "五级不良贷款余额比年初增幅",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 27,
+      "indicator_id": "npl_ratio",
+      "unit": "%",
+      "metric_kind": "rate",
+      "quickbi_name": "五级不良贷款率",
+      "numerator_id": "TEST_METRIC_023",
+      "denominator_id": "TEST_METRIC_004",
+      "kb_name": "五级不良贷款率",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 28,
+      "indicator_id": "TEST_METRIC_028",
+      "unit": "百分点",
+      "metric_kind": "delta",
+      "kb_name": "五级不良贷款率比年初增长点",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 30,
+      "indicator_id": "TEST_METRIC_030",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "当年新发生不良额",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 31,
+      "indicator_id": "TEST_METRIC_031",
+      "unit": "万元",
+      "metric_kind": "delta",
+      "kb_name": "当年新发生不良额同比增量",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 32,
+      "indicator_id": "TEST_METRIC_032",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "关注类贷款余额",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 33,
+      "indicator_id": "TEST_METRIC_033",
+      "unit": "万元",
+      "metric_kind": "delta",
+      "kb_name": "关注类贷款余额比年初增量",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 34,
+      "indicator_id": "TEST_METRIC_034",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "关注类贷款余额比年初增幅",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 35,
+      "indicator_id": "TEST_METRIC_035",
+      "unit": "%",
+      "metric_kind": "rate",
+      "numerator_id": "TEST_METRIC_032",
+      "denominator_id": "TEST_METRIC_004",
+      "kb_name": "关注类贷款率",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 36,
+      "indicator_id": "TEST_METRIC_036",
+      "unit": "百分点",
+      "metric_kind": "delta",
+      "kb_name": "关注类贷款率比年初增长点",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 37,
+      "indicator_id": "TEST_METRIC_037",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "逾期贷款余额",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 38,
+      "indicator_id": "TEST_METRIC_038",
+      "unit": "万元",
+      "metric_kind": "delta",
+      "kb_name": "逾期贷款余额比年初增量",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 39,
+      "indicator_id": "TEST_METRIC_039",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "逾期贷款余额比年初增幅",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 40,
+      "indicator_id": "overdue_ratio",
+      "unit": "%",
+      "metric_kind": "rate",
+      "quickbi_name": "逾期贷款率",
+      "numerator_id": "TEST_METRIC_037",
+      "denominator_id": "TEST_METRIC_004",
+      "kb_name": "逾期贷款率",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 41,
+      "indicator_id": "TEST_METRIC_041",
+      "unit": "百分点",
+      "metric_kind": "delta",
+      "kb_name": "逾期贷款率比年初增长点",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 46,
+      "indicator_id": "TEST_METRIC_046",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "还原当年核销不良率",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 47,
+      "indicator_id": "TEST_METRIC_047",
+      "unit": "百分点",
+      "metric_kind": "delta",
+      "kb_name": "还原当年核销不良率同比增长点",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 48,
+      "indicator_id": "TEST_METRIC_048",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "大额贷款余额",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 49,
+      "indicator_id": "TEST_METRIC_049",
+      "unit": "万元",
+      "metric_kind": "delta",
+      "kb_name": "大额贷款余额比年初增量",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 50,
+      "indicator_id": "TEST_METRIC_050",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "大额贷款余额比年初增幅",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 51,
+      "indicator_id": "TEST_METRIC_051",
+      "unit": "%",
+      "metric_kind": "rate",
+      "numerator_id": "TEST_METRIC_048",
+      "denominator_id": "TEST_METRIC_004",
+      "kb_name": "大额贷款占各项贷款比例",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 52,
+      "indicator_id": "TEST_METRIC_052",
+      "unit": "百分点",
+      "metric_kind": "delta",
+      "kb_name": "大额贷款占比比年初增长点",
+      "quickbi_name": "大额贷款占各项贷款比例比年初增长点",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 53,
+      "indicator_id": "TEST_METRIC_053",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "大额贷款不良余额",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 54,
+      "indicator_id": "TEST_METRIC_054",
+      "unit": "万元",
+      "metric_kind": "delta",
+      "kb_name": "大额贷款不良余额比年初增量",
+      "ranking": false,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 55,
+      "indicator_id": "TEST_METRIC_055",
+      "unit": "%",
+      "metric_kind": "rate",
+      "numerator_id": "TEST_METRIC_053",
+      "denominator_id": "TEST_METRIC_048",
+      "kb_name": "大额贷款不良率",
+      "ranking": true,
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 70,
+      "indicator_id": "TEST_METRIC_070",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "资金业务总资产余额",
+      "ranking": false,
+      "dimensions": [
+        "treasury_risk"
+      ],
+      "dimension_roles": {
+        "treasury_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 71,
+      "indicator_id": "TEST_METRIC_071",
+      "unit": "万元",
+      "metric_kind": "delta",
+      "kb_name": "资金业务总资产余额比年初增量",
+      "ranking": false,
+      "dimensions": [
+        "treasury_risk"
+      ],
+      "dimension_roles": {
+        "treasury_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 72,
+      "indicator_id": "TEST_METRIC_072",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "资金业务总资产余额比年初增幅",
+      "ranking": true,
+      "dimensions": [
+        "treasury_risk"
+      ],
+      "dimension_roles": {
+        "treasury_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 73,
+      "indicator_id": "TEST_METRIC_073",
+      "unit": "%",
+      "metric_kind": "rate",
+      "numerator_id": "TEST_METRIC_070",
+      "denominator_id": "TEST_METRIC_001",
+      "kb_name": "资金业务资产占总资产比例",
+      "quickbi_name": "资金业务总资产余额 ÷ 资产总额",
+      "ranking": false,
+      "dimensions": [
+        "treasury_risk"
+      ],
+      "dimension_roles": {
+        "treasury_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 74,
+      "indicator_id": "funds_npl_balance",
+      "unit": "元",
+      "metric_kind": "amount",
+      "kb_name": "资金业务不良余额",
+      "ranking": false,
+      "dimensions": [
+        "treasury_risk"
+      ],
+      "dimension_roles": {
+        "treasury_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 75,
+      "indicator_id": "funds_npl_change",
+      "unit": "元",
+      "metric_kind": "delta",
+      "kb_name": "资金业务不良余额比年初增量",
+      "ranking": false,
+      "dimensions": [
+        "treasury_risk"
+      ],
+      "dimension_roles": {
+        "treasury_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 76,
+      "indicator_id": "TEST_METRIC_076",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "债券投资余额",
+      "ranking": false,
+      "dimensions": [
+        "treasury_risk"
+      ],
+      "dimension_roles": {
+        "treasury_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 77,
+      "indicator_id": "TEST_METRIC_077",
+      "unit": "万元",
+      "metric_kind": "delta",
+      "kb_name": "债券投资余额比年初增量",
+      "ranking": false,
+      "dimensions": [
+        "treasury_risk"
+      ],
+      "dimension_roles": {
+        "treasury_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 78,
+      "indicator_id": "TEST_METRIC_078",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "债券投资余额比年初增幅",
+      "ranking": false,
+      "dimensions": [
+        "treasury_risk"
+      ],
+      "dimension_roles": {
+        "treasury_risk": "direct_judge"
+      }
+    },
+    {
+      "number": 90,
+      "indicator_id": "TEST_METRIC_090",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "净利润",
+      "ranking": false,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 91,
+      "indicator_id": "TEST_METRIC_091",
+      "unit": "%",
+      "metric_kind": "rate",
+      "kb_name": "净利润同比增幅",
+      "ranking": true,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 92,
+      "indicator_id": "TEST_METRIC_092",
+      "unit": "万元",
+      "metric_kind": "amount",
+      "kb_name": "营业净收入",
+      "ranking": false,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 93,
+      "indicator_id": "TEST_METRIC_093",
+      "unit": "万元",
+      "metric_kind": "delta",
+      "kb_name": "营业净收入同比增量",
+      "ranking": false,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 95,
+      "indicator_id": "TEST_METRIC_095",
+      "unit": "%",
+      "metric_kind": "rate",
+      "quickbi_name": "净息差",
+      "kb_name": "净息差",
+      "ranking": true,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 96,
+      "indicator_id": "TEST_METRIC_096",
+      "unit": "百分点",
+      "metric_kind": "delta",
+      "kb_name": "净息差同比增长点",
+      "ranking": true,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 97,
+      "indicator_id": "TEST_METRIC_097",
+      "unit": "%",
+      "metric_kind": "rate",
+      "quickbi_name": "拨备覆盖率",
+      "kb_name": "拨备覆盖率",
+      "ranking": true,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "number": 98,
+      "indicator_id": "TEST_METRIC_098",
+      "unit": "百分点",
+      "metric_kind": "delta",
+      "kb_name": "拨备覆盖率比年初增长点",
+      "ranking": true,
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "direct_judge"
+      }
+    },
+    {
+      "indicator_id": "new_npl_ratio",
+      "kb_name": "不良发生净生成率",
+      "unit": "%",
+      "metric_kind": "rate",
+      "dimensions": [
+        "credit_risk"
+      ],
+      "dimension_roles": {
+        "credit_risk": "context"
+      },
+      "quickbi_name": "不良发生净生成率",
+      "optional_demo_indicator": true,
+      "ranking": false
+    },
+    {
+      "indicator_id": "pure_deposit_growth",
+      "kb_name": "纯存款余额比年初增幅",
+      "unit": "%",
+      "metric_kind": "rate",
+      "dimensions": [
+        "capital_and_buffer"
+      ],
+      "dimension_roles": {
+        "capital_and_buffer": "context"
+      },
+      "optional_demo_indicator": true,
+      "ranking": false
+    },
+    {
+      "indicator_id": "funds_npl_ratio",
+      "kb_name": "资金业务不良率",
+      "unit": "%",
+      "metric_kind": "rate",
+      "dimensions": [
+        "treasury_risk"
+      ],
+      "dimension_roles": {
+        "treasury_risk": "context"
+      },
+      "optional_demo_indicator": true,
+      "ranking": false
+    }
+  ],
+  "screening_rules": {
+    "TEST_METRIC_013": [
+      {
+        "type": "threshold",
+        "op": "<",
+        "value": 10.5,
+        "label": "内置参考筛查口径：<10.5"
+      }
+    ],
+    "TEST_METRIC_015": [
+      {
+        "type": "threshold",
+        "op": "<",
+        "value": 8.5,
+        "label": "内置参考筛查口径：<8.5"
+      }
+    ],
+    "TEST_METRIC_017": [
+      {
+        "type": "threshold",
+        "op": "<",
+        "value": 7.5,
+        "label": "内置参考筛查口径：<7.5"
+      }
+    ],
+    "TEST_METRIC_025": [
+      {
+        "type": "threshold",
+        "op": ">",
+        "value": 30,
+        "label": "内置参考筛查口径：>30"
+      }
+    ],
+    "TEST_METRIC_028": [
+      {
+        "type": "direction",
+        "op": ">",
+        "value": 0,
+        "label": "内置参考筛查口径：变化方向需关注"
+      }
+    ],
+    "TEST_METRIC_031": [
+      {
+        "type": "direction",
+        "op": ">",
+        "value": 0,
+        "label": "内置参考筛查口径：变化方向需关注"
+      }
+    ],
+    "TEST_METRIC_036": [
+      {
+        "type": "direction",
+        "op": ">",
+        "value": 0,
+        "label": "内置参考筛查口径：变化方向需关注"
+      }
+    ],
+    "TEST_METRIC_041": [
+      {
+        "type": "direction",
+        "op": ">",
+        "value": 0,
+        "label": "内置参考筛查口径：变化方向需关注"
+      }
+    ],
+    "TEST_METRIC_047": [
+      {
+        "type": "direction",
+        "op": ">",
+        "value": 0,
+        "label": "内置参考筛查口径：变化方向需关注"
+      }
+    ],
+    "TEST_METRIC_054": [
+      {
+        "type": "direction",
+        "op": ">",
+        "value": 0,
+        "label": "内置参考筛查口径：变化方向需关注"
+      }
+    ],
+    "TEST_METRIC_073": [
+      {
+        "type": "threshold",
+        "op": ">",
+        "value": 40,
+        "label": "内置参考筛查口径：>40"
+      }
+    ],
+    "funds_npl_balance": [
+      {
+        "type": "exists",
+        "op": "!=",
+        "value": 0,
+        "label": "内置参考筛查口径：有效资金业务不良余额非零"
+      }
+    ],
+    "TEST_METRIC_078": [
+      {
+        "type": "threshold",
+        "op": ">",
+        "value": 50,
+        "label": "内置参考筛查口径：>50"
+      }
+    ],
+    "TEST_METRIC_091": [
+      {
+        "type": "direction",
+        "op": "<",
+        "value": 0,
+        "label": "内置参考筛查口径：变化方向需关注"
+      }
+    ],
+    "TEST_METRIC_093": [
+      {
+        "type": "direction",
+        "op": "<",
+        "value": 0,
+        "label": "内置参考筛查口径：变化方向需关注"
+      }
+    ],
+    "TEST_METRIC_095": [
+      {
+        "type": "threshold",
+        "op": "<",
+        "value": 1.8,
+        "label": "内置参考筛查口径：<1.8"
+      }
+    ],
+    "TEST_METRIC_096": [
+      {
+        "type": "direction",
+        "op": "<",
+        "value": 0,
+        "label": "内置参考筛查口径：变化方向需关注"
+      }
+    ],
+    "TEST_METRIC_097": [
+      {
+        "type": "threshold",
+        "op": "<",
+        "value": 150,
+        "label": "内置参考筛查口径：<150"
+      }
+    ],
+    "TEST_METRIC_098": [
+      {
+        "type": "direction",
+        "op": "<",
+        "value": 0,
+        "label": "内置参考筛查口径：变化方向需关注"
+      }
+    ]
+  },
+  "rank_tail_threshold": 72,
+  "letter_regulatory_floors": [
+    {
+      "rule_id": "provision_floor",
+      "indicator_id": "TEST_METRIC_097",
+      "label": "拨备覆盖率低于150%",
+      "when": {
+        "indicator_id": "TEST_METRIC_097",
+        "op": "<",
+        "value": 150
+      },
+      "check_suggestion": "按资产分类核实减值准备缺口，测算补提安排对利润留存的影响。",
+      "dimension_id": "capital_and_buffer"
+    },
+    {
+      "rule_id": "capital_floor",
+      "indicator_id": "TEST_METRIC_013",
+      "label": "资本充足率低于10.5%",
+      "when": {
+        "indicator_id": "TEST_METRIC_013",
+        "op": "<",
+        "value": 10.5
+      },
+      "check_suggestion": "测算风险加权资产增量对资本的占用，明确资本补充的规模与时限。",
+      "dimension_id": "capital_and_buffer"
+    },
+    {
+      "rule_id": "capital_near_floor",
+      "indicator_id": "TEST_METRIC_013",
+      "label": "资本充足率逼近底线",
+      "when": {
+        "all": [
+          {
+            "indicator_id": "TEST_METRIC_013",
+            "op": ">=",
+            "value": 10.5
+          },
+          {
+            "indicator_id": "TEST_METRIC_013",
+            "op": "<",
+            "value": 11
+          },
+          {
+            "any": [
+              {
+                "indicator_id": "TEST_METRIC_013",
+                "op": "tail",
+                "value": 10
+              },
+              {
+                "indicator_id": "TEST_METRIC_014",
+                "op": "<",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "check_suggestion": "核对资本净额和风险加权资产的年内变化，测算资本安全余量。",
+      "dimension_id": "capital_and_buffer"
+    },
+    {
+      "rule_id": "tier1_floor",
+      "indicator_id": "TEST_METRIC_015",
+      "label": "一级资本充足率低于8.5%",
+      "when": {
+        "indicator_id": "TEST_METRIC_015",
+        "op": "<",
+        "value": 8.5
+      },
+      "check_suggestion": "复核一级资本净额及扣减项目，明确合格资本工具的补充安排。",
+      "dimension_id": "capital_and_buffer"
+    },
+    {
+      "rule_id": "core_tier1_floor",
+      "indicator_id": "TEST_METRIC_017",
+      "label": "核心一级资本充足率低于7.5%",
+      "when": {
+        "indicator_id": "TEST_METRIC_017",
+        "op": "<",
+        "value": 7.5
+      },
+      "check_suggestion": "核对利润留存与资本扣减项目，评估内源资本补充能力。",
+      "dimension_id": "capital_and_buffer"
+    },
+    {
+      "rule_id": "npl_double_rise",
+      "indicator_id": "TEST_METRIC_024",
+      "label": "不良贷款余额与不良率双升",
+      "when": {
+        "all": [
+          {
+            "indicator_id": "TEST_METRIC_024",
+            "op": ">",
+            "value": 0
+          },
+          {
+            "indicator_id": "TEST_METRIC_028",
+            "op": ">",
+            "value": 0
+          }
+        ]
+      },
+      "check_suggestion": "逐户核实新增不良和存量清收情况，同步核对贷款分母变化。",
+      "dimension_id": "credit_risk"
+    },
+    {
+      "rule_id": "npl_pressure",
+      "indicator_id": "npl_ratio",
+      "label": "不良贷款率处于较高水平且承压",
+      "when": {
+        "all": [
+          {
+            "indicator_id": "npl_ratio",
+            "op": ">=",
+            "value": 2
+          },
+          {
+            "any": [
+              {
+                "indicator_id": "TEST_METRIC_028",
+                "op": ">",
+                "value": 0
+              },
+              {
+                "indicator_id": "npl_ratio",
+                "op": "tail",
+                "value": 25
+              }
+            ]
+          }
+        ]
+      },
+      "check_suggestion": "结合贷款分类和处置记录核查不良率变化，逐户跟踪重点客户还款安排。",
+      "dimension_id": "credit_risk"
+    },
+    {
+      "rule_id": "funds_npl",
+      "indicator_id": "funds_npl_balance",
+      "label": "资金业务仍有不良余额",
+      "when": {
+        "indicator_id": "funds_npl_balance",
+        "op": ">",
+        "value": 0
+      },
+      "check_suggestion": "逐笔处置存量资金不良，核实交易对手履约能力、追偿路径及处置时点。",
+      "dimension_id": "treasury_risk"
+    },
+    {
+      "rule_id": "margin_floor",
+      "indicator_id": "TEST_METRIC_095",
+      "label": "净息差低于1.8%",
+      "when": {
+        "indicator_id": "TEST_METRIC_095",
+        "op": "<",
+        "value": 1.8
+      },
+      "check_suggestion": "按重定价期限拆解生息资产收益和计息负债成本，检查定价及期限错配。",
+      "dimension_id": "capital_and_buffer"
+    },
+    {
+      "rule_id": "profit_decline",
+      "indicator_id": "TEST_METRIC_091",
+      "label": "净利润同比下降",
+      "when": {
+        "indicator_id": "TEST_METRIC_091",
+        "op": "<",
+        "value": 0
+      },
+      "check_suggestion": "分解净利息收入、非息收支和减值计提对当期利润的影响。",
+      "dimension_id": "capital_and_buffer"
+    }
+  ],
+  "letter_caution_guards": [
+    {
+      "rule_id": "no_positive_funds_npl",
+      "when": {
+        "indicator_id": "funds_npl_balance",
+        "op": "<=",
+        "value": 0
+      },
+      "suppress_indicators": [
+        "funds_npl_balance"
+      ],
+      "message": "资金业务不良余额未见正值，不能仅凭排名认定存在资金不良。",
+      "forbidden_patterns": [
+        "(?:存在|存有)资金业务不良余额|资金业务仍有不良余额"
+      ],
+      "dimension_id": "treasury_risk"
+    },
+    {
+      "rule_id": "low_funds_share",
+      "when": {
+        "all": [
+          {
+            "indicator_id": "TEST_METRIC_073",
+            "op": "<",
+            "value": 35
+          },
+          {
+            "any": [
+              {
+                "indicator_id": "funds_npl_balance",
+                "op": "<=",
+                "value": 0
+              },
+              {
+                "indicator_id": "funds_npl_balance",
+                "op": "missing"
+              }
+            ]
+          }
+        ]
+      },
+      "suppress_indicators": [
+        "TEST_METRIC_070",
+        "TEST_METRIC_071",
+        "TEST_METRIC_072",
+        "TEST_METRIC_073",
+        "TEST_METRIC_076",
+        "TEST_METRIC_077",
+        "TEST_METRIC_078"
+      ],
+      "message": "资金业务占比低且未见有效资金不良余额，增速排后不构成资金业务扩张风险。",
+      "forbidden_patterns": [
+        "资金业务(?:资产)?(?:占比偏高|占比过高|扩张(?:过快|风险)|过度扩张)"
+      ],
+      "dimension_id": "treasury_risk"
+    },
+    {
+      "rule_id": "positive_profit",
+      "when": {
+        "indicator_id": "TEST_METRIC_091",
+        "op": ">",
+        "value": 0
+      },
+      "suppress_indicators": [
+        "TEST_METRIC_091"
+      ],
+      "retain_when": {
+        "indicator_id": "TEST_METRIC_091",
+        "op": "tail",
+        "value": 11
+      },
+      "retained_label": "盈利增速居全辖后段",
+      "message": "净利润同比正增长，不得表述为利润下滑。尾部排名仅提示盈利增速相对靠后。",
+      "forbidden_patterns": [
+        "(?:净利润|利润|盈利)(?:同比|水平)?(?:负增长|下滑|下降|减少)"
+      ],
+      "dimension_id": "capital_and_buffer"
+    }
+  ]
+}

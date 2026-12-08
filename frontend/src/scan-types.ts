@@ -96,6 +96,7 @@ export interface AutoReports {
 export interface RiskScan {
   auto_reports?: AutoReports;
   letter_drafts?: Record<string, LetterDiagnostics>;
+  letter_failures?: Record<string, TraceDiagnostics & { org_id: string; org_name: string; error: string; updated_at: string; mode?: string }>;
   id: string;
   status: string;
   snapshot_id: string;

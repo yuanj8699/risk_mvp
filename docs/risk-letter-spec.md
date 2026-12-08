@@ -7,17 +7,17 @@
 ## 一、核心架构原则
 
 1. **零重复造轮子**：不另建私有趋势/对标统计脚本，直接复用已验收的 `backend/verification_layer.py`（`run_verified_operator` 七大高精度 `Decimal` 算子 + 前置口径体检 + 后置恒等复核 + 实测/推演严格隔离）与 `backend/mcp_server.py` 只读 MCP 总线。
-2. **配置驱动规则、零代码扩展新维度**：将监管硬底线（`letter_regulatory_floors`）与良性防误报规则（`letter_caution_guards`）收口到 `backend/risk_knowledge_data.json`，彻底移除 `backend/risk_letter.py` 中写死的 8 专题 `if/elif` 与 `agent/src/risk-letter.ts` 中写死 8 专题且未知即抛错的 `responseFor()`。
+2. **配置驱动规则、零代码扩展新维度**：将监管硬底线（`letter_regulatory_floors`）与良性防误报规则（`letter_caution_guards`）收口到 `backend/risk_hard_rules.json`，彻底移除 `backend/risk_letter.py` 中写死的 8 专题 `if/elif` 与 `agent/src/risk-letter.ts` 中写死 8 专题且未知即抛错的 `responseFor()`。
 3. **放权给模型自主研判，宿主严守底线护栏**：
-   - 起步仅向模型提供极简任务简报（`< 2KB`），模型通过专职只读 MCP 工具主动取数、核查底线、运行确定性算子，最后自主聚类成 **`1～4` 段风险**与 **`1～5` 条定制整改建议**提交；
+   - 起步仅向模型提供按本行社命中指标整理的简报（含全局通则及关联知识卡），模型通过专职只读 MCP 工具主动取数、核查底线、运行确定性算子，最后自主聚类成 **`1～4` 段风险**与 **`1～5` 条定制整改建议**提交；
    - 宿主与工具双端严守 5 条铁律：**先查后引（Read-Before-Cite）**、**P0 底线零漏报**、**实测与推演隔离**、**良性防误报约束**、**公文洁净度红线**。
 4. **打通本地快照与 QuickBI 归档回放**：提供 `fetched_from_scan_archive(db, run)`，从当次扫描已归档的 82 家 `RiskCase.evidence` 重建标准 `fetched` 结构，使本地测试库与内网 QuickBI 扫描任务都能一致复用 7 大核验算子。
 
 ---
 
-## 二、声明式配置扩展（`backend/risk_knowledge_data.json`）
+## 二、声明式配置扩展（`backend/risk_hard_rules.json`）
 
-在 `backend/risk_knowledge_data.json` 新增两段纯 JSON 配置，并在 `backend/risk_knowledge.py` 暴露读取接口：
+在 `backend/risk_hard_rules.json` 新增两段纯 JSON 配置，并在 `backend/risk_knowledge.py` 暴露读取接口：
 
 1. **`letter_regulatory_floors`（P0 硬底线规则，支持后续只改 JSON 扩充）**：
    - 拨备覆盖率（`TEST_METRIC_097`）`< 150%`；

@@ -16,4 +16,9 @@ sandbox/budget-verify-*/
 sandbox/risk-agent-tests-*/
 sandbox/risk-report-ui-*/
 sandbox/uv-*/
+*.zip
+*.tar
+*.tar.gz
+wheels-*/
+npm-cache-*/
 

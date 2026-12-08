@@ -71,6 +71,24 @@ def _committed_context(snapshot_id, org_scope):
     return context
 
 
+def test_workspace_can_be_imported_without_pyarrow():
+    subprocess.run([sys.executable, "-c",
+                    "import sys; sys.modules['pyarrow'] = None; from backend import task_workspace"],
+                   cwd=Path(__file__).resolve().parents[1], check=True)
+
+
+def test_missing_pyarrow_returns_configuration_error_on_export(large_demo, tmp_path, monkeypatch):
+    from backend import task_workspace as workspace
+
+    context = _committed_context(large_demo, ["LS001"])
+    monkeypatch.setattr(workspace, "TASK_ROOT", tmp_path)
+    monkeypatch.setitem(sys.modules, "pyarrow", None)
+    with pytest.raises(workspace.WorkspaceError, match="导出 Parquet 需要安装 pyarrow，当前环境未安装该依赖") as failure:
+        workspace.export_dataset(context, ["npl_ratio"])
+    assert failure.value.code == "CONFIG_ERROR"
+    assert not list(tmp_path.rglob("*.lock"))
+
+
 def test_large_export_is_complete_precise_and_bound_to_task(large_demo, tmp_path, monkeypatch):
     import hashlib
     import json

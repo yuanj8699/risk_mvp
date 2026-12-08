@@ -1,5 +1,5 @@
 ﻿/** 行社归档与提示函。证据定位和文档导出均使用选中行社的后端归档。 */
-import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch, type PropType } from 'vue';
+import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, type PropType } from 'vue';
 import { Button as TButton } from 'tdesign-vue-next/es/button';
 import ChevronRightIcon from 'tdesign-icons-vue-next/esm/components/chevron-right';
 import DownloadIcon from 'tdesign-icons-vue-next/esm/components/download';
@@ -8,6 +8,7 @@ import UserIcon from 'tdesign-icons-vue-next/esm/components/user';
 import ChatIcon from 'tdesign-icons-vue-next/esm/components/chat';
 import SendIcon from 'tdesign-icons-vue-next/esm/components/send';
 import { reportState } from './report-state';
+import { LetterVersionPanel, readEditorSelection, readReportSelection, type ReportSelection } from './letter-version-panel';
 import { api, ApiError, send } from './api';
 import { agentModeName, dateTime, type Letter } from './workbench-tasks';
 import type { LetterDiagnostics, RiskScan, ScanSociety } from './scan-types';
@@ -29,28 +30,40 @@ interface Observation {
 interface SocietyCase { evidence: Observation[]; letter: Letter | null; letter_eligible: boolean }
 type Turn = ReturnType<typeof useConversation>['turns']['value'][number];
 
-type DocumentBlock = { kind: 'title' | 'heading' | 'recipient' | 'signature' | 'paragraph'; line: string }
-  | { kind: 'table'; line: string; header: string[]; rows: string[][] };
+interface SourceText { line: string; start: number }
+type DocumentBlock = (SourceText & { kind: 'title' | 'heading' | 'recipient' | 'signature' | 'paragraph' })
+  | { kind: 'table'; line: string; header: SourceText[]; rows: SourceText[][] };
 
 function documentLines(content: string): DocumentBlock[] {
   const blocks: DocumentBlock[] = [];
-  const lines = content.split(/\r?\n/).map(line => line.trim());
-  const cells = (line: string) => line.slice(1, -1).split('|').map(cell => cell.trim());
+  // 保留去除行首空白之前的原文位置，使跨段或表格内的重复文字可精确回写。
+  const lines = Array.from(content.matchAll(/[^\n]*(?:\n|$)/g), match => ({
+    line: match[0].trim(), start: match.index + match[0].length - match[0].trimStart().length,
+  }));
+  const cells = ({ line, start }: SourceText): SourceText[] => {
+    let offset = start + 1;
+    return line.slice(1, -1).split('|').map(raw => {
+      const cell = { line: raw.trim(), start: offset + raw.length - raw.trimStart().length };
+      offset += raw.length + 1;
+      return cell;
+    });
+  };
   for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
+    const { line, start } = lines[index];
     if (!line) continue;
-    if (/^\|.*\|$/.test(line) && /^\|(?:\s*:?-{3,}:?\s*\|)+$/.test(lines[index + 1] ?? '')) {
-      const start = index;
+    if (/^\|.*\|$/.test(line) && /^\|(?:\s*:?-{3,}:?\s*\|)+$/.test(lines[index + 1]?.line ?? '')) {
+      const header = index;
       index++;
-      const rows: string[][] = [];
-      while (/^\|.*\|$/.test(lines[index + 1] ?? '')) rows.push(cells(lines[++index]));
-      blocks.push({ kind: 'table', header: cells(line), rows, line: lines.slice(start, index + 1).join('\n') });
+      const rows: SourceText[][] = [];
+      while (/^\|.*\|$/.test(lines[index + 1]?.line ?? '')) rows.push(cells(lines[++index]));
+      blocks.push({ kind: 'table', header: cells(lines[header]), rows,
+        line: lines.slice(header, index + 1).map(row => row.line).join('\n') });
       continue;
     }
     const kind = !blocks.length ? 'title' : blocks.length === 1 && line.endsWith('：') ? 'recipient'
       : /^(?:[一二]、|附表：)/.test(line) ? 'heading'
       : /^(?:特此函告。|风险管理部|\d{4}年\d{1,2}月\d{1,2}日)$/.test(line) ? 'signature' : 'paragraph';
-    blocks.push({ kind, line });
+    blocks.push({ kind, line, start });
   }
   return blocks;
 }
@@ -65,7 +78,7 @@ const messageOf = (error: unknown) => error instanceof Error ? error.message : S
 
 export const SocietyPanel = defineComponent({
   name: 'SocietyPanel',
-  components: { TButton, ChevronRightIcon, DownloadIcon, RefreshIcon },
+  components: { TButton, ChevronRightIcon, DownloadIcon, RefreshIcon, LetterVersionPanel },
   props: {
     runId: { type: String, required: true },
     society: { type: Object as PropType<ScanSociety | null>, default: null },
@@ -73,7 +86,7 @@ export const SocietyPanel = defineComponent({
     diagnostics: Object as PropType<LetterDiagnostics>,
     autoReports: Object as PropType<RiskScan['auto_reports']>,
   },
-  emits: ['report', 'drafted', 'letter-trace', 'sync-reports'],
+  emits: ['report', 'drafted', 'sync-reports'],
   setup(props, { emit }) {
     const record = ref<SocietyCase | null>(null), reading = ref(false);
     const action = ref(''), error = ref(''), readError = ref('');
@@ -91,6 +104,71 @@ export const SocietyPanel = defineComponent({
     });
     const observations = computed(() => record.value?.evidence ?? []);
     const letter = computed(() => record.value?.letter);
+    const panelOpen = ref(true), versionTab = ref<'diff' | 'rewrite'>('diff');
+    const exportOpen = ref(false), exportRoot = ref<HTMLElement | null>(null);
+    const preview = ref<HTMLElement | null>(null), textarea = ref<HTMLTextAreaElement | null>(null);
+    const selection = ref<ReportSelection | null>(null), rewriteSelection = ref<ReportSelection | null>(null);
+    const editDirty = computed(() => !!editor.value && editor.value.content !== letter.value?.content);
+    function captureSelection() {
+      const root = textarea.value || preview.value;
+      selection.value = root && letter.value && controls.value.editable && (!textarea.value || document.activeElement === textarea.value)
+        ? readReportSelection(root, editor.value?.content ?? letter.value.content) : null;
+    }
+    async function openRewrite() {
+      let selected = selection.value;
+      if (!selected || !letter.value || action.value) return;
+      if (editDirty.value) {
+        if (!window.confirm('AI 将基于已保存的版本改写。先保存当前人工修订并继续？')) return;
+        // 保存会去除首尾空白，按保存后的实际范围重新计算选区序号。
+        const field = textarea.value!;
+        const start = field.selectionStart, end = field.selectionEnd;
+        const currentText = field.value;
+        const result = await saveRevision();
+        if (!result) return;
+        const normalized = result.content.replace(/\r\n/g, '\n');
+        const offset = currentText.indexOf(normalized);
+        selected = offset >= 0 ? readEditorSelection(result.content, Math.max(0, start - offset),
+          Math.min(normalized.length, end - offset)) : null;
+        if (!selected) {
+          error.value = '人工修订已保存，请重新选中需要改写的正文。';
+          return;
+        }
+      }
+      rewriteSelection.value = { ...selected };
+      panelOpen.value = true;
+      versionTab.value = 'rewrite';
+      selection.value = null;
+    }
+    async function showDiff() {
+      panelOpen.value = true;
+      versionTab.value = 'diff';
+      await nextTick();
+      const panel = (preview.value || textarea.value)?.closest('.rd-report-layout')?.querySelector('.rd-versions');
+      panel?.scrollIntoView?.({ block: 'nearest' });
+    }
+    function closeExportOutside(event: MouseEvent) {
+      if (!exportRoot.value?.contains(event.target as Node)) exportOpen.value = false;
+    }
+    function closeExportOnEscape(event: KeyboardEvent) {
+      if (exportOpen.value && event.key === 'Escape') {
+        exportOpen.value = false;
+        exportRoot.value?.querySelector('button')?.focus();
+      }
+    }
+    onMounted(() => {
+      document.addEventListener('selectionchange', captureSelection);
+      document.addEventListener('click', closeExportOutside);
+      document.addEventListener('keydown', closeExportOnEscape);
+    });
+    onBeforeUnmount(() => {
+      document.removeEventListener('selectionchange', captureSelection);
+      document.removeEventListener('click', closeExportOutside);
+      document.removeEventListener('keydown', closeExportOnEscape);
+    });
+    watch([() => letter.value?.id, () => letter.value?.revision, () => !!editor.value], () => {
+      selection.value = rewriteSelection.value = null;
+      exportOpen.value = false;
+    });
     const lines = computed(() => documentLines(letter.value?.content ?? ''));
     const downloadPath = computed(() => letter.value ? '/api/letters/' + encodeURIComponent(letter.value.id) + '/download' : '');
     const controls = computed(() => reportState(letter.value?.status ?? ''));
@@ -121,6 +199,8 @@ export const SocietyPanel = defineComponent({
     watch([() => props.society?.case_id, () => autoItem.value?.status], ([id, status], [oldId, oldStatus]) => {
       if (id !== oldId) {
         version++;
+        versionTab.value = 'diff';
+        panelOpen.value = true;
         record.value = editor.value = null;
         conflict.value = evidenceOpen.value = allIssues.value = false;
         openCitations.value.clear();
@@ -149,31 +229,28 @@ export const SocietyPanel = defineComponent({
       conflict.value = false;
       error.value = '';
     }
-    async function reviseOrApprove(operation: 'save' | 'approve') {
+    function applyPanelLetter(result: Letter) {
+      if (result.id !== letter.value?.id || result.revision <= letter.value.revision) return;
+      if (editor.value && !editDirty.value) cancelEdit();
+      acceptLetter(result);
+    }
+    async function saveRevision() {
       const current = letter.value, edit = editor.value;
-      if (!current || action.value || reading.value) return;
+      if (!current || !edit?.content.trim() || !controls.value.editable || action.value || reading.value) return;
       const path = '/api/letters/' + encodeURIComponent(current.id);
       const request = version;
-      action.value = operation;
+      action.value = 'save';
       error.value = '';
       try {
-        let result: Letter;
-        if (operation === 'approve') {
-          if (!controls.value.approvable || !window.confirm('确认审核定稿当前报告（版本 v' + current.revision + '）？')) return;
-          result = await send<Letter>(path + '/approve', { expected_revision: current.revision });
-        } else {
-          if (!edit?.content.trim() || !controls.value.editable) return;
-          result = await send<Letter>(path, { content: edit.content, expected_revision: edit.revision }, 'PATCH');
-        }
+        const result = await send<Letter>(path, { content: edit.content, expected_revision: edit.revision }, 'PATCH');
         if (request !== version) return;
         acceptLetter(result);
         cancelEdit();
+        return result;
       } catch (e) {
         if (request !== version) return;
         conflict.value = e instanceof ApiError && e.status === 409;
-        error.value = conflict.value ? (edit
-          ? '报告版本或状态已变化，本次修订尚未保存。可复制修订内容，再刷新报告查看最新版本。'
-          : '报告版本或状态已变化，请刷新报告后重新审核。') : messageOf(e);
+        error.value = conflict.value ? '报告版本或状态已变化，本次修订尚未保存。可复制修订内容，再刷新报告查看最新版本。' : messageOf(e);
       } finally {
         if (request === version) action.value = '';
       }
@@ -202,6 +279,7 @@ export const SocietyPanel = defineComponent({
             emit('sync-reports', props.runId);
           } else {
             error.value = '生成风险报告失败 · ' + messageOf(e);
+            if (e instanceof ApiError && e.status === 502) emit('sync-reports', props.runId);
           }
         }
       } finally {
@@ -250,7 +328,9 @@ export const SocietyPanel = defineComponent({
       else openCitations.value.add(index);
     }
     return { record, reading, readError, action, error, observations, letter, lines,
-      controls, generatedAt, editor, conflict, beginEdit, cancelEdit, reviseOrApprove, autoItem, background,
+      controls, generatedAt, editor, conflict, beginEdit, cancelEdit, saveRevision, autoItem, background,
+      panelOpen, versionTab, exportOpen, exportRoot, preview, textarea, selection, rewriteSelection, editDirty,
+      captureSelection, openRewrite, showDiff, applyPanelLetter,
       downloadPath, activeId, evidenceOpen, rows, load, generate, download, locate,
       allIssues, shownIssues, openCitations, toggleCitations };
   },
@@ -268,16 +348,20 @@ export const SocietyPanel = defineComponent({
           </div>
           <div class="rd-actions">
             <template v-if="report && letter && editor">
-              <t-button theme="primary" size="small" :disabled="reading || !!action || conflict || !editor.content.trim()" @click="reviseOrApprove('save')">{{ action === 'save' ? '正在保存…' : '保存新版本' }}</t-button>
+              <t-button theme="primary" size="small" :disabled="reading || !!action || conflict || !editor.content.trim()" @click="saveRevision">{{ action === 'save' ? '正在保存…' : '保存新版本' }}</t-button>
               <t-button variant="text" size="small" :disabled="!!action" @click="cancelEdit">取消编辑</t-button>
             </template>
             <template v-else-if="report && letter">
-              <a class="rd-export-word" :href="downloadPath + '.docx'" download><download-icon aria-hidden="true"/>导出 Word</a>
+              <div class="rd-export" ref="exportRoot">
+                <button class="rd-export-word" type="button" :aria-expanded="exportOpen" :disabled="reading || !!action" @click="exportOpen = !exportOpen"><download-icon aria-hidden="true"/>导出 <span aria-hidden="true">▾</span></button>
+                <div v-if="exportOpen" class="rd-export-menu">
+                  <a :href="downloadPath + '.docx'" download @click="exportOpen=false">导出 Word (.docx)</a>
+                  <button type="button" @click="exportOpen=false; download()">导出 Markdown (.md)</button>
+                </div>
+              </div>
               <t-button v-if="controls.editable" variant="outline" size="small" :disabled="reading || !!action" @click="beginEdit">编辑修订</t-button>
-              <t-button v-if="controls.approvable" variant="outline" size="small" :disabled="reading || !!action" @click="reviseOrApprove('approve')">审核定稿</t-button>
               <t-button v-if="controls.regenerable && record?.letter_eligible && !background" variant="text" size="small" :disabled="reading || !!action" @click="generate(true)">{{ action === 'generate' ? '正在生成…' : '重新生成' }}</t-button>
-              <t-button variant="text" size="small" :disabled="reading || !!action" @click="download">{{ action === 'download' ? '导出中…' : '导出 Markdown' }}</t-button>
-              <t-button v-if="diagnostics?.trace?.length" variant="text" size="small" @click="$emit('letter-trace', society.org_id)">查看撰函轨迹</t-button>
+              <t-button variant="text" size="small" :aria-expanded="panelOpen && versionTab==='diff'" @click="showDiff">查看版本差异</t-button>
               <t-button variant="text" size="small" :disabled="reading || !!action" @click="load(true)"><template #icon><refresh-icon /></template>刷新报告</t-button>
             </template>
             <template v-else-if="letter">
@@ -292,17 +376,27 @@ export const SocietyPanel = defineComponent({
         <p v-if="readError" role="alert" class="rd-error">读取归档失败 · {{ readError }} <button type="button" @click="load()">重新读取</button></p>
         <p v-if="error" role="alert" class="rd-error">{{ error }} <button v-if="conflict && editor" type="button" :disabled="reading" @click="load(true)">刷新报告</button></p>
         <template v-if="report">
-          <textarea v-if="editor" class="rd-editor" aria-label="风险报告正文" v-model="editor.content" maxlength="30000" :readonly="!!action" spellcheck="false"></textarea>
-          <article v-else-if="letter" class="rd-document" aria-label="风险报告预览">
+          <div v-if="letter" class="rd-report-layout" :class="{ 'rd-with-versions': panelOpen }">
+          <div class="rd-report-body">
+          <div v-if="selection" class="rd-selection-tools"><span>已选中 {{ [...selection.text].length }} 字</span> ·
+            <button type="button" @mousedown.prevent @click="openRewrite">发给 AI 修改</button>
+          </div>
+          <textarea v-if="editor" ref="textarea" class="rd-editor" aria-label="风险报告正文" v-model="editor.content" maxlength="30000" :readonly="!!action" spellcheck="false" @select="captureSelection" @keyup="captureSelection" @mouseup="captureSelection"></textarea>
+          <article v-else ref="preview" class="rd-document" aria-label="风险报告预览" @mouseup="captureSelection">
             <template v-for="(item, index) in lines" :key="index">
-              <h2 v-if="item.kind === 'title'">{{ item.line }}</h2><h3 v-else-if="item.kind === 'heading'">{{ item.line }}</h3>
+              <h2 v-if="item.kind === 'title'" :data-source-start="item.start">{{ item.line }}</h2><h3 v-else-if="item.kind === 'heading'" :data-source-start="item.start">{{ item.line }}</h3>
               <div v-else-if="item.kind === 'table'" class="rd-table-wrap"><table>
-                <thead><tr><th v-for="(cell, col) in item.header" :key="col" scope="col">{{ cell }}</th></tr></thead>
-                <tbody><tr v-for="(row, pos) in item.rows" :key="pos"><td v-for="(cell, col) in row" :key="col">{{ cell }}</td></tr></tbody>
+                <thead><tr><th v-for="(cell, col) in item.header" :key="col" scope="col" :data-source-start="cell.start">{{ cell.line }}</th></tr></thead>
+                <tbody><tr v-for="(row, pos) in item.rows" :key="pos"><td v-for="(cell, col) in row" :key="col" :data-source-start="cell.start">{{ cell.line }}</td></tr></tbody>
               </table></div>
-              <p v-else :class="'rd-' + item.kind">{{ item.line }}</p>
+              <p v-else :class="'rd-' + item.kind" :data-source-start="item.start">{{ item.line }}</p>
             </template>
           </article>
+          </div>
+          <letter-version-panel v-show="panelOpen" :key="letter.id" :letter="letter" v-model:tab="versionTab"
+            :selection="rewriteSelection" :edit-dirty="editDirty" @clear-selection="rewriteSelection=null"
+            @letter="applyPanelLetter" @close="panelOpen=false"/>
+          </div>
           <p v-else-if="record && !background" class="rd-empty">{{ record.letter_eligible ? '该行社尚无风险报告，可根据本期观测生成。' : '该行社本期未触发撰函底线或有效扫描信号。' }}</p>
         </template>
         <template v-else>

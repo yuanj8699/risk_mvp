@@ -47,6 +47,42 @@ test("不能将缺失或跨机构观测作为触发信号", async () => {
   await assert.rejects(runRequest({ ...request, candidates: [bad] }, { env: {} }), { code: "INVALID_INPUT" });
 });
 
+test("归并接收多层 JSON 字符串，仍要求每个证据 ID 属于当前机构", async () => {
+  const batch = { ...request, candidates: [candidate("a"), candidate("b")] };
+  const { issues } = await runRequest(batch, { env: {} });
+  let feedback;
+  const streamFn = (model, context) => {
+    const error = context.messages.find(message => message.role === "toolResult" && message.isError);
+    if (error) feedback = error.content[0].text;
+    const encoded = issues.map(issue => JSON.stringify({ ...issue,
+      evidence_ids: JSON.stringify(!error && issue.org_id === "a" ? ["a-signal", "b-other"] : issue.evidence_ids),
+    }));
+    return toolStream(model, "submit_risk_synthesis", { issues: JSON.stringify(encoded), summary: "请核查明细" });
+  };
+  const result = await runRequest(batch, { env: {}, streamFn });
+  assert.match(feedback, /同机构的有效证据/);
+  assert.deepEqual(result.issues, issues);
+  assert.equal(result.runtime.requests, 2);
+});
+
+test("归并忽略封闭对象多余属性，缺少必填字段及编造数值均返回纠错信息", async () => {
+  const batch = { ...request, candidates: [candidate("a")] };
+  const { issues } = await runRequest(batch, { env: {} });
+  const feedback = [];
+  const streamFn = (model, context) => {
+    const latest = context.messages.filter(message => message.role === "toolResult").at(-1);
+    if (latest?.isError) feedback.push(latest.content[0].text);
+    const args = { issues: issues.map(issue => ({ ...issue, extra: null })), comment: "附加备注" };
+    if (feedback.length) args.summary = feedback.length === 1 ? "涉及12户" : "请核查明细";
+    return toolStream(model, "submit_risk_synthesis", args);
+  };
+  const result = await runRequest(batch, { env: {}, streamFn });
+  assert.equal(feedback.length, 2);
+  assert.match(feedback[0], /summary/);
+  assert.match(feedback[1], /综述包含定量表述“12户”/);
+  assert.deepEqual(result.issues, issues);
+});
+
 test("归并工具仅接受有证据引用的定量事实，允许日期、机构数量和指标名称", async () => {
   const one = { ...request, candidates: [candidate("a")] };
   const { issues } = await runRequest(one, { env: {} });

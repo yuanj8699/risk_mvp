@@ -26,7 +26,8 @@ def archive(api, tmp_path, monkeypatch):
 
 
 def _add_run(db, ident, *, kind=None, status="completed", auto_status=None, letter_status="draft"):
-    from backend.models import AgentTurn, AnalysisRun, Letter, LetterHistory, QueryBudgetLedger, QueryOperation, RiskCase
+    from backend.models import (AgentTurn, AnalysisRun, Letter, LetterHistory, LetterRevisionEvent,
+                                QueryBudgetLedger, QueryOperation, RiskCase)
 
     selection = {"kind": kind} if kind else {}
     if auto_status:
@@ -40,6 +41,7 @@ def _add_run(db, ident, *, kind=None, status="completed", auto_status=None, lett
     db.flush()
     db.add_all([
         LetterHistory(id=ident, letter_id=ident, revision=1, content="报告内容", evidence_hash="abc"),
+        LetterRevisionEvent(letter_id=ident, from_revision=1, source_type="ai_rewrite", rating="bad"),
         AgentTurn(id=ident, run_id=ident, scope=ident, turn_no=1, question="问", answer="答", evidence=[], diagnostics={}),
         QueryBudgetLedger(run_id=ident, requests_used=1),
         QueryOperation(id=ident, run_id=ident, operation="read", owner_pid=1, started_at=1, deadline_at=2, finished_at=2),
@@ -47,10 +49,11 @@ def _add_run(db, ident, *, kind=None, status="completed", auto_status=None, lett
 
 
 def _assert_remaining(sessions, expected):
-    from backend.models import AgentTurn, AnalysisRun, Letter, LetterHistory, QueryBudgetLedger, QueryOperation, RiskCase
+    from backend.models import (AgentTurn, AnalysisRun, Letter, LetterHistory, LetterRevisionEvent,
+                                QueryBudgetLedger, QueryOperation, RiskCase)
 
     with sessions() as db:
-        for key in (AnalysisRun.id, RiskCase.run_id, Letter.case_id, LetterHistory.letter_id,
+        for key in (AnalysisRun.id, RiskCase.run_id, Letter.case_id, LetterHistory.letter_id, LetterRevisionEvent.letter_id,
                     AgentTurn.run_id, QueryOperation.run_id, QueryBudgetLedger.run_id):
             assert set(db.scalars(select(key))) == expected, key
 

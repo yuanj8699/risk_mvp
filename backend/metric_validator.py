@@ -4,25 +4,26 @@ from __future__ import annotations
 from collections import defaultdict
 from decimal import Decimal
 
-from .services import number
+from .services import canonical_unit, number
 
 
 def _unit_matches(actual: str, description: str | None) -> bool:
     """业务表描述的是单位类别，不能将“金额（按源单位统一）”当作字面单位。"""
     if not description:
         return True
-    if "金额" in description:
+    # 知识卡的“万元/亿元”是金额展示口径，取数时校验源单位并保留原值。
+    if description == "万元/亿元" or "金额" in description:
         return actual in {"元", "万元", "亿元"}
-    if "百分点" in description:
-        return actual in {"百分点", "个百分点"}
-    if "%" in description or "百分比" in description:
-        return actual in {"%", "％"}
-    return actual == description
+    return canonical_unit(actual) == canonical_unit(description)
+
+
+def _valid_unit(actual: str, catalog: str, expected: str | None) -> bool:
+    return canonical_unit(actual) == canonical_unit(catalog) and _unit_matches(actual, expected)
 
 
 def _usable_total(row: dict | None, catalog_unit: str, expected_unit: str | None) -> bool:
     return bool(row and row["usable"] and row["value"] is not None
-                and row["unit"] == catalog_unit and _unit_matches(row["unit"], expected_unit))
+                and _valid_unit(row["unit"], catalog_unit, expected_unit))
 
 
 def validate_fetched_metrics(fetched: dict, metric_definitions: dict[str, dict]) -> dict:
@@ -44,7 +45,7 @@ def validate_fetched_metrics(fetched: dict, metric_definitions: dict[str, dict])
     unit_mismatches = []
     for row in records:
         defined_unit = expected_units.get(row["indicator_id"])
-        if row["unit"] != indicators[row["indicator_id"]]["unit"] or not _unit_matches(row["unit"], defined_unit):
+        if not _valid_unit(row["unit"], indicators[row["indicator_id"]]["unit"], defined_unit):
             unit_mismatches.append({"org_id": row["org_id"], "indicator_id": row["indicator_id"],
                                     "unit": row["unit"], "catalog_unit": indicators[row["indicator_id"]]["unit"],
                                     "expected_unit": defined_unit})
@@ -52,7 +53,8 @@ def validate_fetched_metrics(fetched: dict, metric_definitions: dict[str, dict])
     # 目录与业务口径冲突的事实不能进入筛查或历史解释；保留原值以便排查。
     for row in (*records, *fetched["history"]):
         expected = expected_units.get(row["indicator_id"])
-        if (row["org_id"], row["indicator_id"]) in bad_units or not _unit_matches(row["unit"], expected):
+        catalog_unit = indicators[row["indicator_id"]]["unit"]
+        if (row["org_id"], row["indicator_id"]) in bad_units or not _valid_unit(row["unit"], catalog_unit, expected):
             row["usable"] = False
             row["issue"] = "指标单位与目录或业务口径不一致"
     covered = {row["org_id"] for row in records if row["usable"]}
@@ -117,12 +119,13 @@ def validate_fetched_metrics(fetched: dict, metric_definitions: dict[str, dict])
                 pairs = [(by_pair.get((org["org_id"], numerator)), by_pair.get((org["org_id"], denominator))) for org in orgs]
                 valid_pairs = [(n, d) for n, d in pairs if n and d and n["usable"] and d["usable"]
                                and (n["org_id"], numerator) not in bad_units and (d["org_id"], denominator) not in bad_units
-                               and n["data_date"] == d["data_date"] and n["unit"] == d["unit"]]
+                               and n["data_date"] == d["data_date"]
+                               and canonical_unit(n["unit"]) == canonical_unit(d["unit"])]
                 dates = {n["data_date"] for n, _ in valid_pairs}
                 denominator_sum = sum((Decimal(d["value"]) for _, d in valid_pairs), Decimal(0))
                 detail.update({"numerator_id": numerator, "denominator_id": denominator,
                                "weighted_pair_count": len(valid_pairs), "weighted_data_dates": sorted(dates)})
-                units = {n["unit"] for n, _ in valid_pairs}
+                units = {canonical_unit(n["unit"]) for n, _ in valid_pairs}
                 if not clipped and len(valid_pairs) == len(orgs) and len(dates) == 1 and len(units) == 1 and denominator_sum != 0:
                     numerator_sum = sum((Decimal(n["value"]) for n, _ in valid_pairs), Decimal(0))
                     detail.update({"method": "weighted_recalculation", "weighted_value": number(numerator_sum / denominator_sum * 100),

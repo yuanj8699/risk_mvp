@@ -88,7 +88,7 @@ export type SmartQLookupRequest = {
 export type FollowUpRequest = {
   operation: "follow_up";
   question: string;
-  context: { topic: string; as_of: string; organization: string };
+  context: { run_id?: string; topic: string; as_of: string; organization: string };
   history: { question: string; answer: string; rewritten_question?: string }[];
   evidence: FollowUpEvidence[];
   smartq?: { enabled: boolean; attempted?: boolean; status?: "ok" | "empty" | "error" | "unavailable";
@@ -112,13 +112,19 @@ export type SynthesizeResult = { mode: ResultMode; issues: SynthesisIssue[]; exe
 export type LetterMetric = { indicator_id: string; indicator_name: string; evidence_id: string; value: string | number; unit: string;
   value_display: string; formal_display?: string; data_date: string; rank: number | null; population: number | null };
 export type LetterBrief = { run_id: string; org_id: string; org_name: string; region_name: string; period_label: string; data_date: string;
-  issue_date: string; business_overview: LetterMetric[]; available_dimensions: {dimension_id: string; dimension_title: string}[];
+  issue_date: string; knowledge_cards?: Record<string, unknown>[]; global_rules?: string[]; business_overview: LetterMetric[]; available_dimensions: {dimension_id: string; dimension_title: string}[];
   signal_overview: Record<string, unknown>; mandatory_p0_evidence_ids: string[]; allowed_evidence_ids: string[] };
 export type LetterParagraph = { heading: string; body: string };
 export type StructuredLetter = { title: string; recipient: string; opening: string; overview: string; risk_sections: (LetterParagraph & { evidence_ids: string[] })[]; suggestions: LetterParagraph[]; closing_requirement: string; appendix_evidence_ids: string[] };
 export type DraftLetterRequest = { operation: 'draft_risk_letter'; budget_ms: number; brief: LetterBrief };
 export type DraftLetterResult = { letter: StructuredLetter; read_evidence_ids: string[]; trace: AgentTrace[]; runtime: RuntimeInfo };
-export type RiskAgentRequest = SelectRequest | ExplainBatchRequest | ExploreRequest | FollowUpRequest | SynthesizeRequest | DraftLetterRequest;
+export type RewriteLetterRequest = {
+  operation: 'rewrite_letter_selection'; budget_ms: number; org_name: string;
+  selected_text: string; instruction: string; surrounding_context: string; evidence: Record<string, unknown>[];
+  knowledge?: { global_rules: string[]; count: number; indicators: Record<string, unknown>[] };
+};
+export type RewriteLetterResult = { rewritten_text: string; trace: AgentTrace[]; runtime: RuntimeInfo };
+export type RiskAgentRequest = SelectRequest | ExplainBatchRequest | ExploreRequest | FollowUpRequest | SynthesizeRequest | DraftLetterRequest | RewriteLetterRequest;
 
 /** 建议须引用本事件证据；引用有效不代表原因已经查实。 */
 export type Proposal = { text: string; evidence_ids: string[] };
@@ -129,7 +135,7 @@ export type AgentTrace = {
   id?: string;
   parent_id?: string;
   case_key?: string;
-  phase?: "select" | "explain" | "explore" | "follow_up" | "synthesize_risks" | "draft_risk_letter";
+  phase?: "select" | "explain" | "explore" | "follow_up" | "synthesize_risks" | "draft_risk_letter" | "rewrite_letter_selection";
   started_at?: string;
   event: "request" | "tool";
   transport?: "mcp" | "local";
@@ -197,7 +203,7 @@ export type CaseAnalysis = ResultMetadata & {
 };
 
 export type ExplainBatchResult = { analyses: Record<string, CaseAnalysis> };
-export type RiskAgentResult = SelectResult | ExplainBatchResult | ExploreResult | FollowUpResult | SynthesizeResult | DraftLetterResult;
+export type RiskAgentResult = SelectResult | ExplainBatchResult | ExploreResult | FollowUpResult | SynthesizeResult | DraftLetterResult | RewriteLetterResult;
 
 /** CLI失败时返回此结构并以退出码1结束，不输出原始模型响应或认证信息。 */
 export type AgentErrorResponse = { error: { code: string; message: string }; diagnostics?: AgentDiagnostics };

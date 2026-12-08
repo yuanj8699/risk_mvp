@@ -65,7 +65,7 @@ def _archived_evidence(db, run, case):
     frozen = run.selection.get("task_context") or {}
     as_of = frozen.get("as_of") or db.get(Snapshot, run.snapshot_id).data_date.isoformat()
     org_scope = frozen.get("org_scope")
-    context = {"topic": frozen.get("topic", run.selection.get("topic", "")), "as_of": as_of,
+    context = {"run_id": run.id, "topic": frozen.get("topic", run.selection.get("topic", "")), "as_of": as_of,
                "organization": case.org_name if case else (
                    f"本次任务范围内的 {len(org_scope)} 家行社" if org_scope else "本次任务范围")}
     by_id = {}

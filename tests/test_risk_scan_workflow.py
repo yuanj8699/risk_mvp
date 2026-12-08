@@ -19,7 +19,8 @@ def test_knowledge_catalog_and_missing_source():
     assert len({item["indicator_id"] for item in initial}) == 62
     assert all(item["metric_kind"] in {"amount", "rate", "delta"} and item["role"] for item in initial)
     dims = {item["id"]: item for item in get_risk_dimensions()}
-    assert set(dims) == {"credit_risk", "capital_and_buffer", "treasury_risk", "rural_micro_positioning", "key_business_mgmt"}
+    assert set(dims) == {"credit_risk", "capital_and_buffer", "treasury_risk", "liquidity_risk",
+                         "rural_micro_positioning", "key_business_mgmt"}
     assert not dims["key_business_mgmt"]["executable"]
     assert dims["key_business_mgmt"]["missing_source_count"] > 0
     assert dims["rural_micro_positioning"]["missing_source_count"] > 0
@@ -81,7 +82,12 @@ def test_letter_rules_and_citations_use_only_observed_facts():
     brief = build_letter_brief(case)
     assert set(brief) == {"run_id", "org_id", "org_name", "region_name", "data_date", "period_label",
                           "issue_date", "business_overview", "available_dimensions", "signal_overview",
-                          "mandatory_p0_evidence_ids", "allowed_evidence_ids"}
+                          "mandatory_p0_evidence_ids", "allowed_evidence_ids", "global_rules", "knowledge_cards"}
+    assert len(brief["global_rules"]) == 5
+    cards = {card["name"]: card for card in brief["knowledge_cards"]}
+    provision = cards["拨备覆盖率"]
+    assert provision["risk_and_transmission"] and provision["calculation"]
+    assert "拨备覆盖率同比增长点" in provision["related_indicators"]
     assert brief["mandatory_p0_evidence_ids"] == ["provision"]
     assert not {"bad", "foreign"}.intersection(brief["allowed_evidence_ids"])
     rules = evaluate_letter_rules(case)
@@ -96,7 +102,7 @@ def test_letter_rules_and_citations_use_only_observed_facts():
     advice = {"heading": "落实拨备补提", "body": "测算拨备缺口并明确补提时点。"}
     letter = {"title": f"关于{brief['org_name']}{brief['period_label']}经营与风险情况的风险提示函",
               "recipient": brief["org_name"] + "：", "opening": "请关注拨备水平。", "overview": "",
-              "risk_sections": [section], "suggestions": [advice, {"heading": "复核", "body": "逐季复核拨备。"}],
+              "risk_sections": [section], "suggestions": [advice],
               "closing_requirement": "请主要负责人牵头建账，15个工作日内书面报送风险管理部。",
               "appendix_evidence_ids": ["provision"]}
     read = ["provision", "profit"]
@@ -104,40 +110,45 @@ def test_letter_rules_and_citations_use_only_observed_facts():
     for update in ({"risk_sections": [{**section, "evidence_ids": ["profit"]}]},
                    {"appendix_evidence_ids": ["funds"]}, {"appendix_evidence_ids": ["simulated-value"]},
                    {"appendix_evidence_ids": ["foreign"]}, {"opening": "证据：" + "a" * 32},
-                   {"risk_sections": []}, {"suggestions": [advice] * 6}, {"opening": "净利润下滑。"}):
+                   {"risk_sections": []}, {"suggestions": [advice] * 2}, {"opening": "净利润下滑。"}):
         with pytest.raises(AnalysisError):
             render_structured_letter(case, {**letter, **update}, read)
 
 
-def test_letter_renders_five_suggestions_and_closing_with_single_numbering():
+def test_letter_renders_aligned_suggestions_and_unnumbered_closing():
     from backend.risk_letter import _render
 
-    headings = ["（一） 核实余额", "2. 测算缺口", "(3) 落实责任", "四．跟踪整改", "1.5%预警线"]
+    headings = ["（一） 核实余额", "2. 测算缺口", "(3) 落实责任", "1.5%预警线"]
     letter = {"title": "风险提示函", "recipient": "甲行：", "opening": "请关注以下事项。", "overview": "",
-              "risk_sections": [{"heading": "一、拨备水平偏低", "body": "拨备有缺口。"}],
+              "risk_sections": [{"heading": f"{i + 1}. 风险事项{i + 1}", "body": "存在风险。"} for i in range(4)],
               "suggestions": [{"heading": heading, "body": "按月复核。"} for heading in headings],
               "closing_requirement": "（一）请按期报送。", "appendix_evidence_ids": []}
 
     paragraphs = _render({"issue_date": "2026年9月30日"}, letter, {}).split("\n\n")
     start = paragraphs.index("一、值得关注的主要风险与指标表现") + 1
     assert paragraphs[start:paragraphs.index("特此函告。")] == [
-        "（一）拨备水平偏低。拨备有缺口。", "二、风险防范与整改工作建议",
+        "（一）风险事项1。存在风险。", "（二）风险事项2。存在风险。",
+        "（三）风险事项3。存在风险。", "（四）风险事项4。存在风险。",
+        "二、风险防范与整改工作建议",
         "（一）核实余额。按月复核。", "（二）测算缺口。按月复核。",
-        "（三）落实责任。按月复核。", "（四）跟踪整改。按月复核。",
-        "（五）1.5%预警线。按月复核。", "（六）请按期报送。",
+        "（三）落实责任。按月复核。", "（四）1.50%预警线。按月复核。",
+        "请按期报送。",
     ]
 
 
 def test_real_82_society_scan_and_follow_up(api, tmp_path, monkeypatch):
     """复制真实导入的合成库隔离写入；Pi 使用离线 demo 而非真实模型。"""
     from backend import app, conversation, data_fetcher, risk_scans, services
-    from backend.models import AnalysisRun, LetterHistory, Observation, RiskCase
+    from backend.models import AnalysisRun, Base, LetterHistory, Observation, RiskCase
+    from backend.risk_letter import format_formal_display
 
     source = Path(__file__).resolve().parents[1] / "data" / "risk-testdata.db"
     target = tmp_path / "scan.db"
     with sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True) as original, sqlite3.connect(target) as copy:
         original.backup(copy)
     engine = create_engine(f"sqlite:///{target.as_posix()}", connect_args={"check_same_thread": False})
+    # 副本接入运行中的测试应用，补做真实应用启动时的增量建表。
+    Base.metadata.create_all(engine)
     sessions = sessionmaker(engine, expire_on_commit=False)
     # Pi 拉起独立的 stdio MCP 子进程，两端必须读取同一个扫描归档。
     monkeypatch.setenv("RISK_DATABASE_URL", str(engine.url))
@@ -145,7 +156,26 @@ def test_real_82_society_scan_and_follow_up(api, tmp_path, monkeypatch):
         monkeypatch.setattr(module, "SessionLocal", sessions)
     monkeypatch.setenv("RISK_PI_MODE", "demo")
     snapshot = "named-batch-2026-09-30"
-    assert len(good(api.get("/api/risk-dimensions"))) == 5
+    # 在真实归并入口核对精简提示，再由 Pi 离线模型继续完成扫描与撰函。
+    import json
+    synthesize = risk_scans.provider.synthesize_risks
+
+    def check_prompt(prompt, selected, validation, candidates):
+        payload = json.loads(prompt)
+        assert {dim["id"] for dim in payload["dimensions"]} == set(selected)
+        assert len(payload["global_rules"]) == 5
+        bound = {item["indicator_id"]: item for item in payload["indicators"]}
+        assert all(set(item["dimension_roles"]) <= set(selected) for item in bound.values())
+        triggers = {s["indicator_id"] for c in candidates for s in c["signals"]}
+        expected = {item["name"] for key, item in bound.items() if key in triggers or
+                    (item["reference_rules"] and any(item["dimension_roles"].get(d) == "direct_judge" for d in selected))}
+        assert {card["name"] for card in payload["kb_cards"]} == expected
+        assert all(card["risk_and_transmission"] for card in payload["kb_cards"])
+        assert len(prompt) < 50_000
+        return synthesize(prompt, selected, validation, candidates)
+
+    monkeypatch.setattr(risk_scans.provider, "synthesize_risks", check_prompt)
+    assert len(good(api.get("/api/risk-dimensions"))) == 6
     assert api.post("/api/risk-scans", json={"snapshot_id": snapshot, "org_id": "LS001"}).status_code == 422
     scan = good(api.post("/api/risk-scans", json={"snapshot_id": snapshot, "auto_generate_reports": False}))
     assert scan["status"] == "completed"
@@ -180,20 +210,28 @@ def test_real_82_society_scan_and_follow_up(api, tmp_path, monkeypatch):
         from backend.verification_layer import run_verified_operator
         full = run_verified_operator(fetched, risk_scans.INDICATORS, "bucket_distribution", params,
                                      validation=scan["validation_summary"])
-        focused = risk_scans.run_letter_verified_operator(db, run, case, "bucket_distribution", params)
-        assert focused["status"] == "ok" and focused["coverage"]["total_orgs"] == 82
-        assert all(focused[k] == full[k] for k in ("coverage", "summary", "checks_passed", "assumptions"))
-        assert [row["count"] for row in focused["rows"]] == [row["count"] for row in full["rows"]]
-        assert {key for row in focused["rows"] for key in row["org_ids"]} == {case.org_id}
-        assert len(focused["evidence_ids"]) == 1 and focused["evidence_ids"][0] in {
-            row["evidence_id"] for row in case.evidence if row["indicator_id"] == "npl_ratio"}
+        assert full["status"] == "ok" and full["coverage"]["total_orgs"] == 82
+        assert len({org for row in full["rows"] for org in row["org_ids"]}) == 82
+        for operator, arguments in (
+            ("consecutive_trend", {"indicator_id": "npl_ratio", "n_periods": 2, "direction": "up"}),
+            ("benchmark_deviation", {"indicator_id": "npl_ratio", "baseline": "median"}),
+        ):
+            focused = risk_scans.run_letter_verified_operator(db, run, case, operator, arguments)
+            assert focused["status"] == "ok" and focused["coverage"]["total_orgs"] == 82
+            assert all(row["org_id"] == case.org_id for row in focused["rows"])
+        for operator in ("bucket_distribution", "metric_divergence", "stress_test",
+                         "concentration_cr", "incremental_contribution", "unknown"):
+            with pytest.raises(risk_scans.ServiceError) as exc:
+                risk_scans.run_letter_verified_operator(db, run, case, operator, {})
+            assert exc.value.code == "INVALID_ARGUMENT"
+            assert "单家行社正式风险报告仅开放" in str(exc.value)
     endpoint = f"/api/risk-scans/{scan['id']}/societies/{chosen['org_id']}/draft"
     draft = good(api.post(endpoint))
     content = draft["content"]
     hangzhou = next(row for row in risk_societies if row['org_name'] == '杭州联合')
     other = good(api.post(f"/api/risk-scans/{scan['id']}/societies/{hangzhou['org_id']}/draft"))['content']
-    for letter, points in [(content, ('拨备覆盖率低于150%', '资本充足率', '大额贷款不良余额', '补提', '第78名')),
-                           (other, ('资金业务不良余额', '净息差低于1.8%', '大额贷款不良余额', '盈利增速', '第81名', '逐笔处置'))]:
+    for letter, points in [(content, ('拨备覆盖率低于150.00%', '资本充足率', '大额贷款不良余额', '补提', '第78名')),
+                           (other, ('资金业务不良余额', '净息差低于1.80%', '大额贷款不良余额', '盈利增速', '第81名', '逐笔处置'))]:
         assert all(point in letter.split('附表：')[0] for point in points)
         assert not re.search(r'[0-9a-fA-F]{32}|TEST_METRIC_|成因分析：|核查建议：|证据：|原始指标记录：|待核】', letter)
     assert '资金业务' not in content and '净利润下滑' not in other
@@ -209,6 +247,8 @@ def test_real_82_society_scan_and_follow_up(api, tmp_path, monkeypatch):
     assert good(api.post(endpoint)) == draft
     revised = good(api.post(endpoint + "?regenerate=true"))
     assert revised["id"] == draft["id"] and revised["revision"] == 2
+    versions = good(api.get(f"/api/letters/{draft['id']}/versions"))["versions"]
+    assert [(v["revision"], v["source_type"]) for v in versions] == [(2, "ai_draft"), (1, "ai_draft")]
     drafts = good(api.get(f"/api/risk-scans/{scan['id']}"))['letter_drafts']
     archived = good(api.get(f"/api/cases/{chosen['case_id']}"))['analysis']['letter_diagnostics']
     assert archived == drafts[chosen['org_id']] == revised['diagnostics']
@@ -227,7 +267,8 @@ def test_real_82_society_scan_and_follow_up(api, tmp_path, monkeypatch):
     with sessions() as db:
         case = db.get(RiskCase, chosen["case_id"])
         assert case.status == "draft"
-        assert any(row["value_display"] in content.split("附表：")[0] for row in case.evidence
+        body = content.split("附表：")[0]
+        assert any(format_formal_display(row["value"], row["unit"], row["value_display"]) in body for row in case.evidence
                    if row["usable"] and row["data_date"] == str(case.data_date) and row["org_id"] == chosen["org_id"])
         digest = app.hash_json({"triggered": case.evidence, "queried": []})
         history = db.scalars(select(LetterHistory).where(LetterHistory.letter_id == draft["id"])
@@ -298,37 +339,42 @@ def test_new_letter_dimension_from_json(tmp_path, monkeypatch):
     from backend import risk_knowledge, risk_letter
 
     module = Path(risk_knowledge.__file__)
-    config_path = module.with_name("risk_knowledge_data.json")
+    config_path = module.with_name("risk_hard_rules.json")
+    kb_path = module.with_name("indicator_knowledge_v1.json")
+    cards = json.loads(kb_path.read_text(encoding="utf-8"))
+    cards["indicators"].append({"name": "测试覆盖率", "module": "测试覆盖", "definition": "反映对净现金流出的覆盖程度。",
+                                "risk_and_transmission": "缓冲不足时复核现金流出。"})
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    config["dimensions"]["liquidity_risk"] = {"title": "流动性风险", "description": "关注流动性覆盖。"}
-    config["metrics"].append({"indicator_id": "liquidity_coverage", "name": "流动性覆盖率",
-                              "dimension_id": "liquidity_risk", "aspect": "流动性缓冲", "role": "direct_judge",
-                              "unit": "%", "metric_kind": "rate", "meaning": "反映对净现金流出的覆盖程度。",
-                              "check_suggestion": "复核优质流动性资产和净现金流出。",
-                              "reference_rules": [{"type": "threshold", "op": "<", "value": 100,
-                                                   "label": "流动性覆盖不足"}]})
+    config["dimensions"]["test_coverage"] = {"title": "测试覆盖", "module": "测试覆盖"}
+    config["indicator_bindings"].append({"indicator_id": "liquidity_coverage", "kb_name": "测试覆盖率",
+                                         "dimensions": ["test_coverage"], "dimension_roles": {"test_coverage": "direct_judge"},
+                                         "number": 999, "unit": "%", "metric_kind": "rate", "ranking": False})
+    config["screening_rules"]["liquidity_coverage"] = [
+        {"type": "threshold", "op": "<", "value": 100, "label": "流动性覆盖不足"}]
     config["letter_regulatory_floors"].append({"rule_id": "coverage_floor", "indicator_id": "liquidity_coverage",
                                                "label": "流动性覆盖不足",
+                                               "dimension_id": "test_coverage", "check_suggestion": "复核净现金流出。",
                                                "when": {"indicator_id": "liquidity_coverage", "op": "<", "value": 100}})
     # 隔离加载一份扩展后的真实 JSON，避免修改工作目录或污染其他用例已导入的目录。
     isolated = tmp_path / module.name
     shutil.copyfile(module, isolated)
+    (tmp_path / kb_path.name).write_text(json.dumps(cards, ensure_ascii=False), encoding="utf-8")
     (tmp_path / config_path.name).write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
     catalog = SimpleNamespace(**runpy.run_path(str(isolated)))
     monkeypatch.setattr(risk_letter, "knowledge", catalog)
     dimensions = {d["dimension_id"]: d for d in catalog.get_risk_dimensions(["liquidity_coverage"])}
-    assert dimensions["liquidity_risk"]["executable"]
-    metric, = catalog.get_knowledge_pack(["liquidity_risk"])["indicators"]
+    assert dimensions["test_coverage"]["executable"]
+    metric, = catalog.get_knowledge_pack(["test_coverage"])["indicators"]
     assert metric["reference_rules"][0]["label"] == "流动性覆盖不足"
     case = SimpleNamespace(run_id="run", org_id="A", org_name="甲银行", region_name="甲地", data_date="2026-09-30",
                            evidence=[{"org_id": "A", "data_date": "2026-09-30", "evidence_id": "liquid",
                                       "indicator_id": "liquidity_coverage", "indicator_name": "liquidity_coverage",
                                       "value": "98", "value_display": "证据：98%", "unit": "%",
                                       "quality_status": "valid", "usable": True}], analysis={})
-    fact, = risk_letter.fetch_org_metrics_for_case(case, "liquidity_risk")["metrics"]
+    fact, = risk_letter.fetch_org_metrics_for_case(case, "test_coverage")["metrics"]
     assert (fact["indicator_name"], fact["dimension_title"], fact["meaning"]) == (
-        "流动性覆盖率", "流动性风险", "反映对净现金流出的覆盖程度。")
+        "测试覆盖率", "测试覆盖", "反映对净现金流出的覆盖程度。")
     assert fact["value_display"] == "98%"
     clue, = risk_letter.evaluate_letter_rules(case)["mandatory_p0_clues"]
-    assert clue["check_suggestion"] == metric["check_suggestion"]
+    assert clue["check_suggestion"] == "复核净现金流出。"
     assert risk_letter.build_letter_brief(case)["mandatory_p0_evidence_ids"] == ["liquid"]

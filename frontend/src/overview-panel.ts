@@ -13,10 +13,6 @@ import type { RiskScan, ScanSociety } from './scan-types';
 import ValidationDetails from './overview-validation';
 import './overview.css';
 
-const dimensionNames: Record<string, string> = {
-  credit_risk: '信用风险', capital_and_buffer: '资本与拨备', treasury_risk: '资金业务',
-  rural_micro_positioning: '农小定位', key_business_mgmt: '重点业务',
-};
 const levels = ['重点关注', '关注', '提示', '数据不足', '未触发', '等级未记录'];
 const tones: Record<string, string> = {
   '重点关注': 'priority', '关注': 'watch', '提示': 'notice', '未触发': 'clear', '数据不足': 'missing',
@@ -159,9 +155,9 @@ export default defineComponent({
         { title: '行社归并与出函', short: '归并', state: scan.status === 'completed' ? 'current' : 'pending' },
       ];
     });
-    const hitDimensions = (s: ScanSociety) => [...new Set(s.issues.map(i => dimensionNames[i.dimension_id] ??
+    const hitDimensions = (s: ScanSociety) => [...new Set(s.issues.map(i =>
       dimensions.value.find(d => d.id === i.dimension_id)?.title ?? i.dimension_id))].join('、') || '—';
-    return { query, district, risk, dimension, dimensions, dimensionNames, regionOptions, riskOptions, level, levels, tones, counts,
+    return { query, district, risk, dimension, dimensions, regionOptions, riskOptions, level, levels, tones, counts,
       banner, progress, marker, openRow,
       societies, visible, pageRows, pageStart, pageCount, page, metrics, validation, validationOpen, visibility, scopeCount, steps, hitDimensions };
   },
@@ -209,7 +205,7 @@ export default defineComponent({
                 :disabled="!dim.executable || !scan.selection.dimension_ids.includes(dim.id)"
                 :title="!dim.executable ? dim.status_message : !scan.selection.dimension_ids.includes(dim.id) ? '本次扫描未选择该风险面' : dim.title"
                 :aria-pressed="dimension === dim.id" @click="dimension = dimension === dim.id ? '' : dim.id">
-                {{ dimensionNames[dim.id] || dim.title }}{{ !dim.executable ? '·待接' : !scan.selection.dimension_ids.includes(dim.id) ? '·未选' : '' }}
+                {{ dim.title }}{{ !dim.executable ? '·待接' : !scan.selection.dimension_ids.includes(dim.id) ? '·未选' : '' }}
               </button>
             </div>
           </div>

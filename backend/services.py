@@ -15,6 +15,7 @@ from sqlalchemy import select, func, case, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from .models import AnalysisRun, Indicator, Observation, Organization, RiskCase, Rule, SessionLocal, Snapshot
+from .risk_knowledge import INDICATORS
 
 
 class ServiceError(ValueError):
@@ -77,6 +78,17 @@ def display(value: Decimal | None, unit: str) -> str:
     return f"{val:,.2f}{unit}"
 
 
+def canonical_unit(unit: str) -> str:
+    """统一百分数与百分点各自的写法，保留金额单位的倍率。"""
+    if not unit:
+        return unit
+    if "百分点" in unit or unit in {"pp", "pct_pt"}:
+        return "百分点"
+    if "%" in unit or "％" in unit or "百分比" in unit or unit in {"百分数", "百分率", "比率"}:
+        return "%"
+    return unit
+
+
 def observation_issue(obs, metric, snapshot) -> str | None:
     """当前值质量口径；历史查询另区分历史期次与当前新鲜度。"""
     if obs is None or obs.value is None or obs.quality_status != "valid":
@@ -86,7 +98,7 @@ def observation_issue(obs, metric, snapshot) -> str | None:
     allowed_lag = {"季": 120, "月": 45}.get(metric.frequency, 7)
     if lag < 0 or lag > allowed_lag:
         return f"数据期次不满足测试新鲜度策略（{metric.frequency}频指标允许滞后{allowed_lag}天）"
-    if obs.unit != metric.unit:
+    if canonical_unit(obs.unit) != canonical_unit(metric.unit):
         return "指标单位与目录不一致"
     return None
 
@@ -194,13 +206,15 @@ def search_indicators(query: str = "", limit: int = 50, offset: int = 0) -> dict
         terms = query.lower().split()
         items = []
         for metric in db.scalars(select(Indicator).order_by(Indicator.id)):
-            searchable = (metric.id + metric.name + metric.description).lower()
+            spec = INDICATORS.get(metric.id, {})
+            definition = spec.get("definition") or metric.description
+            searchable = " ".join([metric.id, metric.name, definition, *spec.get("aliases", [])]).lower()
             if terms and not any(term in searchable for term in terms):
                 continue
             rule = rank_rules.get(metric.id)
             items.append({
-                "id": metric.id, "name": metric.name, "description": metric.description,
-                "definition": metric.description, "unit": metric.unit, "frequency": metric.frequency,
+                "id": metric.id, "name": metric.name, "description": definition,
+                "definition": definition, "unit": metric.unit, "frequency": metric.frequency,
                 "ranking": ({"scope": rule.params.get("scope"), "population": rule.params.get("population"),
                              "direction": rule.params.get("rank_direction")} if rule else None),
             })
