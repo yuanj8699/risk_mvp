@@ -14,11 +14,7 @@ from test_code_workflow import large_demo
 from test_code_runner import docker_ready
 
 
-@pytest.fixture(autouse=True)
-def application_environment(api, monkeypatch):
-    # 多模块复用已导入的API时，子进程必须连接其实际engine，不能连接另一个fixture的临时URL。
-    from backend.models import engine
-    monkeypatch.setenv("RISK_DATABASE_URL", str(engine.url))
+pytestmark = pytest.mark.usefixtures("api")
 
 
 def context_for(snapshot_id, scope=None, rules=True):

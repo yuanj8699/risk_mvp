@@ -6,9 +6,8 @@ from threading import Event
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import sessionmaker
 
 
 def test_select_auto_report_targets(api, monkeypatch):
@@ -38,16 +37,11 @@ def test_select_auto_report_targets(api, monkeypatch):
 
 
 @pytest.fixture
-def report_batch(api, tmp_path, monkeypatch):
-    from backend import data_fetcher, risk_scans
-    from backend.models import Base, Indicator, Observation, Organization, Snapshot
+def report_batch(api, monkeypatch):
+    from backend import risk_scans
+    from backend.models import Indicator, Observation, Organization, Snapshot, SessionLocal as sessions, engine
 
     # 极小合成批次使用真实扫描/归档与规则；仅模型合并、撰函使用可控的离线替身。
-    engine = create_engine(f"sqlite:///{(tmp_path / 'reports.db').as_posix()}")
-    Base.metadata.create_all(engine)
-    sessions = sessionmaker(engine, expire_on_commit=False)
-    for module in (risk_scans, data_fetcher):
-        monkeypatch.setattr(module, "SessionLocal", sessions)
     monkeypatch.setenv("RISK_DATA_FETCHER", "local")
     monkeypatch.setenv("RISK_AUTO_REPORT_MAX", "3")
     day = date(2026, 9, 30)
@@ -56,12 +50,12 @@ def report_batch(api, tmp_path, monkeypatch):
         db.add(Indicator(id="TEST_METRIC_097", name="拨备覆盖率", unit="%", frequency="月", description="测试"))
         for i in range(82):
             db.add(Organization(id=str(i), code=str(i), name=f"测试{i}行", level=3))
+        db.flush()
         for org in "012":
             db.add(Observation(snapshot_id="batch", org_id=org, indicator_id="TEST_METRIC_097", value="135",
                                unit="%", data_date=day))
     monkeypatch.setattr(risk_scans.provider, "_run_request", lambda *args, **kwargs: {"executive_summary": "测试", "issues": []})
-    yield sessions, engine
-    engine.dispose()
+    return sessions, engine
 
 
 def test_scan_queues_reports_and_retries_failed_only(api, report_batch, monkeypatch):

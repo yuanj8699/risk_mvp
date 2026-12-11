@@ -11,7 +11,7 @@ import pytest
 from test_api_workflow import good
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def large_demo(api):
     from backend.models import SessionLocal
     from scripts.seed_large_demo import seed_large_demo

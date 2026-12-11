@@ -4,14 +4,12 @@ from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 import re
-import sqlite3
 from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import pytest
 
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import select
 
 from test_api_workflow import good
 
@@ -142,25 +140,13 @@ def test_letter_renders_aligned_suggestions_and_unnumbered_closing():
     ]
 
 
-def test_real_82_society_scan_and_follow_up(api, tmp_path, monkeypatch):
+@pytest.mark.parametrize("api", [Path(__file__).resolve().parents[1] / "data" / "risk-testdata.db"], indirect=True)
+def test_real_82_society_scan_and_follow_up(api, monkeypatch):
     """复制真实导入的合成库隔离写入；Pi 使用离线 demo 而非真实模型。"""
-    from backend import app, conversation, data_fetcher, risk_scans, services
-    from backend.models import AnalysisRun, Base, LetterHistory, Observation, RiskCase
+    from backend import app, risk_scans
+    from backend.models import AnalysisRun, LetterHistory, Observation, RiskCase, SessionLocal as sessions
     from backend.risk_letter import format_formal_display
 
-    source = Path(__file__).resolve().parents[1] / "data" / "risk-testdata.db"
-    target = tmp_path / "scan.db"
-    with sqlite3.connect(f"file:{source.as_posix()}?mode=ro", uri=True) as original, sqlite3.connect(target) as copy:
-        original.backup(copy)
-    engine = create_engine(f"sqlite:///{target.as_posix()}", connect_args={"check_same_thread": False})
-    # 副本接入运行中的测试应用，补做真实应用启动时的增量建表。
-    Base.metadata.create_all(engine)
-    sessions = sessionmaker(engine, expire_on_commit=False)
-    # Pi 拉起独立的 stdio MCP 子进程，两端必须读取同一个扫描归档。
-    monkeypatch.setenv("RISK_DATABASE_URL", str(engine.url))
-    for module in (app, conversation, data_fetcher, risk_scans, services):
-        monkeypatch.setattr(module, "SessionLocal", sessions)
-    monkeypatch.setenv("RISK_PI_MODE", "demo")
     snapshot = "named-batch-2026-09-30"
     # 在真实归并入口核对精简提示，再由 Pi 离线模型继续完成扫描与撰函。
     import json
@@ -207,7 +193,7 @@ def test_real_82_society_scan_and_follow_up(api, tmp_path, monkeypatch):
     assert datetime.fromisoformat(obs["scan_visible_at"]) >= datetime.fromisoformat(obs["started_at"])
     assert obs["reports_finished_at"] is None
     for key, filename in (("kb_version", "indicator_knowledge_v1.json"), ("rules_version", "risk_hard_rules.json")):
-        raw = (source.parents[1] / "backend" / filename).read_bytes()
+        raw = (Path(__file__).resolve().parents[1] / "backend" / filename).read_bytes()
         assert obs["versions"][key] == "v1+" + sha256(raw).hexdigest()[:8]
     assert re.fullmatch(r"v2\+[a-f0-9]{8}", obs["versions"]["prompt_version"])
     assert detail["summary_stats"]["batches"]["ok"] == len(detail["batch_summaries"]) > 0
@@ -314,23 +300,18 @@ def test_real_82_society_scan_and_follow_up(api, tmp_path, monkeypatch):
     turn = good(api.post(url, json={"case_id": chosen["case_id"], "question": "该行社有哪些风险证据？"}))
     assert turn["answer"] and turn["evidence"]
     assert len(good(api.get(url, params={"case_id": chosen["case_id"]}))["turns"]) == 1
-    engine.dispose()
 
 
-def test_scan_regeneration_cannot_overwrite_concurrent_approval(api, tmp_path, monkeypatch, request):
+def test_scan_regeneration_cannot_overwrite_concurrent_approval(api, monkeypatch):
     from datetime import date
-    from backend import risk_letter, risk_scans
-    from backend.models import AnalysisRun, Base, Letter, LetterHistory, Organization, RiskCase, Snapshot
+    from backend import risk_letter
+    from backend.models import AnalysisRun, SessionLocal as sessions, Letter, LetterHistory, Organization, RiskCase, Snapshot
 
-    engine = create_engine(f"sqlite:///{(tmp_path / 'approval.db').as_posix()}")
-    request.addfinalizer(engine.dispose)
-    Base.metadata.create_all(engine)
-    sessions = sessionmaker(engine, expire_on_commit=False)
-    monkeypatch.setattr(risk_scans, "SessionLocal", sessions)
     with sessions() as db:
         snapshot = Snapshot(id="batch", name="批次", data_date=date(2026, 9, 30), source="test")
         org = Organization(id="A", code="A", name="甲行", level=3)
         db.add_all([snapshot, org])
+        db.flush()
         run = AnalysisRun(run_key="regen-approval-race", snapshot_id=snapshot.id, status="completed",
                           selection={"kind": "risk_scan", "risk_scan_result": {}})
         db.add(run)

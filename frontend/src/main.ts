@@ -1,3 +1,4 @@
+import { createScanSubmission, pollScan } from './scan-progress';
 /** 单页分析工作台：历史、输入、结果与轨迹共用当前任务，业务规则和写入仍由后端执行。 */
 import { createApp, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { api, send, ApiError } from './api';
@@ -14,7 +15,7 @@ import DownloadIcon from 'tdesign-icons-vue-next/esm/components/download';
 import DeleteIcon from 'tdesign-icons-vue-next/esm/components/delete';
 import MenuIcon from 'tdesign-icons-vue-next/esm/components/menu-unfold';
 import CloseIcon from 'tdesign-icons-vue-next/esm/components/close';
-import type { AutoReports, LetterDiagnostics, RiskScan, ScanSociety } from './scan-types';
+import type { AutoReports, LetterDiagnostics, ScanProgress, RiskScan, ScanSociety } from './scan-types';
 import { asTask, compareHistory, canDeleteTask, taskResource, agentModeName, statusName, taskTitle,
   type Bootstrap, type CodeDetail, type Finding, type ImportResult, type RiskCase, type Run, type Task, type TraceData } from './workbench-tasks';
 
@@ -127,7 +128,17 @@ createApp({
           pollError.value = '读取报告进度失败 · ' + (err instanceof Error ? err.message : String(err));
       }
     }
-    watch(() => pageActive.value && scan.value?.auto_reports?.status === 'running' ? scan.value.id : '',
+    const submitScan = createScanSubmission();
+    const scanProgress = ref<ScanProgress | null>(null);
+    watch(() => pageActive.value && scan.value?.status === 'running' ? scan.value.id : '', (id, _, cleanup) => {
+      scanProgress.value = scan.value?.observability ?? null;
+      if (!id) return;
+      cleanup(pollScan(id, api, progress => {
+        pollError.value = '';
+        scanProgress.value = progress;
+      }, detail => { void displayScan(detail); }, err => { pollError.value = '读取扫描进度失败 · ' + String(err); }));
+    }, { flush: 'sync' });
+    watch(() => pageActive.value && scan.value?.status !== 'running' && scan.value?.auto_reports?.status === 'running' ? scan.value.id : '',
       (id, _, cleanup) => {
         if (!id) return;
         const controller = new AbortController();
@@ -328,6 +339,8 @@ createApp({
     async function openTask(task: Task, preferredCaseId = '', receivedScan?: RiskScan) {
       const version = ++taskVersion;
       ++caseVersion; clearResult(); error.value = ''; notice.value = ''; detailLoading.value = true;
+      if (task.kind === 'risk_scan' && task.status === 'running') sessionStorage.setItem('runningRiskScan', String(task.id));
+      else sessionStorage.removeItem('runningRiskScan');
       current.value = task; sidebarOpen.value = false;
       traceScope.value = task.kind === 'risk_scan' ? 'scan' : task.kind === 'code' ? 'code' : task.status === 'failed' ? 'failure' : 'selection';
       try {
@@ -358,6 +371,7 @@ createApp({
       resetTaskForm();
     }
     function resetTaskForm() {
+      sessionStorage.removeItem('runningRiskScan');
       ++taskVersion; ++caseVersion; clearResult(); detailLoading.value = false;
       taskKind.value = 'risk_scan'; topic.value = ''; view.value = 'result';
       dimensionIds.value = executableDimensionIds(boot.value?.risk_dimensions ?? []);
@@ -402,7 +416,9 @@ createApp({
         boot.value = await api<Bootstrap>('/api/bootstrap');
         snapshotId.value = String(snapshots.value[0]?.id ?? '');
         await loadHistory();
-        const latest = history.value.find(item => item.kind === 'risk_scan' && item.status === 'completed')
+        const saved = sessionStorage.getItem('runningRiskScan');
+        const latest = history.value.find(item => item.kind === 'risk_scan' && item.id === saved)
+          ?? history.value.find(item => item.kind === 'risk_scan' && (item.status === 'completed' || item.status === 'running'))
           ?? history.value.find(item => item.kind === 'risk_scan');
         if (latest) await openTask(latest);
         else newTask();
@@ -453,7 +469,7 @@ createApp({
             ? { snapshot_id: original.snapshot_id, dimension_ids: original.selection.dimension_ids,
                 focus_note: original.selection.focus_note, retry: true }
             : { snapshot_id: quickbiScan.value ? businessDate.value : snapshotId.value, dimension_ids: dimensionIds.value, focus_note: topic.value.trim() };
-          await displayScan(await send<RiskScan>('/api/risk-scans', body));
+          await displayScan(await submitScan(body, payload => send<RiskScan>('/api/risk-scans', payload)));
         } else {
           const body = { snapshot_id: snapshotId.value, risk_topic: topic.value.trim() };
           const task = asTask(await send<Run>('/api/code-runs', body), kind);
@@ -501,7 +517,7 @@ createApp({
       cases, caseId, selectedCase, caseLoading, view, traceScope, traceOptions, activeTrace, onDrafted, topic, taskKind, snapshotId, dimensionIds, scan, selectedSociety, showSociety, followScope, canStart, submitting, quickbiScan, scopeLabel, businessDate,
       societies, snapshots, selectedSnapshot, currentSnapshot, modeLabel, composerMode, heading, validation, visibleCount, sourceLabel, pickedDate, agreement, historyTitle, viewNames, exportView, importFile, importResult, draft, draftUrl, caseComplete,
       initialize, refresh, chooseTask, newTask, removeHistory, canDeleteTask, hasFailedTasks, loadCase, start, chooseFile, upload, fileUrl, findingEvidence, organizationName, statusName, taskTitle, previewCodeDraft,
-      startReports, startingRun, syncReports, pollError, selectSociety,
+      startReports, startingRun, syncReports, pollError, selectSociety, scanProgress,
       followUpMode, conversationScope, ...conversation, ask, conversationEnd, agentModeName };
   },
   template: `
@@ -575,7 +591,7 @@ createApp({
           </template>
           <template v-else>
             <section v-if="current.status==='failed' || current.status==='running'" class="task-state"><h2>{{ current.status==='failed'?'分析未完成':'任务仍在执行' }}</h2>
-              <p>{{ current.selection.error || '结果尚未就绪，可刷新读取当前状态。' }}</p>
+              <p v-if="current.status==='failed' || current.kind!=='risk_scan'">{{ current.selection.error || '结果尚未就绪，可刷新读取当前状态。' }}</p>
               <button class="button" @click="view='trace'">查看执行轨迹</button><button class="button" @click="refresh" :disabled="!!busy">刷新任务</button></section>
 
             <section v-if="current.kind!=='risk_scan'" class="legacy-results">
@@ -601,7 +617,7 @@ createApp({
               <template v-if="followUpMode"><conversation-panel :turns="turns" :scope="followScope" :society-name="selectedSociety?.org_name" :busy="!!busy" :scope-switch="current.kind==='risk_scan'" @scope="followScope=$event" @trace="view='trace'; traceScope='turn:'+$event" /><div ref="conversationEnd"></div></template>
             </section>
           </template>
-            <overview-panel v-if="scan && !detailLoading && !submitting" v-show="view==='result'" :key="scan.id" :scan="scan" :selected-org-id="selectedSociety?.org_id"
+            <overview-panel v-if="scan && !detailLoading && !submitting" v-show="view==='result'" :key="scan.id" :scan="scan" :scan-progress="scanProgress" :selected-org-id="selectedSociety?.org_id"
               :starting-reports="startingRun===scan.id" @select="showSociety" @report="selectSociety($event); view='report'" @start-reports="startReports">
               <div class="detail-column"><div class="detail-scroll">
                 <society-panel v-if="view==='result'" :run-id="scan.id" :society="selectedSociety" :auto-reports="scan.auto_reports"

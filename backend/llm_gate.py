@@ -49,7 +49,7 @@ class _Gate:
         return min(budget_ms, timeout)
 
     @contextmanager
-    def slot(self, operation, budget_ms, *, on_timing=None, run_id=None):
+    def slot(self, operation, budget_ms, *, on_timing=None, run_id=None, include_admission=False):
         started = monotonic_ns()
         lane = operation_lane(operation)
         ticket = object()
@@ -77,7 +77,10 @@ class _Gate:
             queue_ms = (now - started) // 1_000_000
             remaining = max(0, budget_ms - queue_ms)
             if on_timing is not None:
-                on_timing(dict(queue_ms=queue_ms, lane=lane, budget_ms=budget_ms, remaining_ms=remaining))
+                timing = dict(queue_ms=queue_ms, lane=lane, budget_ms=budget_ms, remaining_ms=remaining)
+                if include_admission:
+                    timing["admitted"] = admitted
+                on_timing(timing)
             if not admitted:
                 log_phase(logger, run_id, "queue", operation, lane, "timeout", queue_ms, "QUEUE_TIMEOUT")
                 raise AnalysisError(_TIMEOUT, error_info=host_error_info("QUEUE_TIMEOUT", _TIMEOUT, "queue"))

@@ -9,7 +9,7 @@ import ChevronLeftIcon from 'tdesign-icons-vue-next/esm/components/chevron-left'
 import ChevronRightIcon from 'tdesign-icons-vue-next/esm/components/chevron-right';
 import { api } from './api';
 import { reportBanner, reportMarker } from './auto-reports';
-import type { RiskScan, ScanSociety } from './scan-types';
+import { scanStageLabels, type ScanProgress, type RiskScan, type ScanSociety } from './scan-types';
 import ValidationDetails from './overview-validation';
 import './overview.css';
 
@@ -70,6 +70,7 @@ export default defineComponent({
   components: { TInput, TSelect, SearchIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ValidationDetails },
   props: {
     scan: { type: Object as PropType<RiskScan>, required: true },
+    scanProgress: Object as PropType<ScanProgress | null>,
     selectedOrgId: String,
     startingReports: Boolean,
   },
@@ -157,7 +158,7 @@ export default defineComponent({
     });
     const hitDimensions = (s: ScanSociety) => [...new Set(s.issues.map(i =>
       dimensions.value.find(d => d.id === i.dimension_id)?.title ?? i.dimension_id))].join('、') || '—';
-    return { query, district, risk, dimension, dimensions, regionOptions, riskOptions, level, levels, tones, counts,
+    return { scanStageLabels, query, district, risk, dimension, dimensions, regionOptions, riskOptions, level, levels, tones, counts,
       banner, progress, marker, openRow,
       societies, visible, pageRows, pageStart, pageCount, page, metrics, validation, validationOpen, visibility, scopeCount, steps, hitDimensions };
   },
@@ -168,7 +169,12 @@ export default defineComponent({
         <button v-if="banner.action" type="button" :disabled="startingReports" @click="$emit('start-reports')">{{ banner.action }}</button>
         <progress v-if="progress?.status === 'running'" aria-label="风险报告生成进度" :value="progress.completed + progress.failed" :max="progress.total"></progress>
       </div>
-      <ol class="ov-stages" aria-label="风险报告生成流程">
+      <ol v-if="scan.status==='running'" class="scan-progress" aria-label="扫描进度">
+        <li v-for="(label,key) in scanStageLabels" :key="key" :aria-current="scanProgress?.current_stage===key?'step':undefined">
+          {{ label }} <small v-if="scanProgress?.stages?.[key]?.ms!=null">{{ (scanProgress.stages[key].ms / 1000).toFixed(1) }} 秒</small>
+        </li>
+      </ol>
+      <ol v-else class="ov-stages" aria-label="风险报告生成流程">
         <li v-for="(step, index) in steps" :key="index" :data-state="step.state">
           <component :is="index === 3 ? 'button' : 'span'" :type="index === 3 ? 'button' : undefined"
             :aria-expanded="index === 3 ? validationOpen : undefined" :aria-controls="index === 3 ? 'scan-validation' : undefined"

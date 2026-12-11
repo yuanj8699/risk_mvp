@@ -1,67 +1,77 @@
-"""整套测试共用隔离的 API 会话与临时数据库。"""
+"""每个 API 用例独立启动应用并使用自己的临时 SQLite 库。"""
 import asyncio
 import importlib
-import os
+from contextlib import closing
 from pathlib import Path
-import sys
-import tempfile
+import sqlite3
 
 import httpx
 import pytest
+from sqlalchemy import create_engine, event
 
 
-@pytest.fixture(scope="session")
-def api():
-    with tempfile.TemporaryDirectory(prefix="risk-agent-tests-") as directory:
-        previous = os.environ.get("RISK_DATABASE_URL")
-        previous_mode = os.environ.get("RISK_PI_MODE")
-        previous_source = os.environ.pop("RISK_SOURCE_DATABASE_URL", None)
-        os.environ["RISK_PI_MODE"] = "demo"
-        os.environ["RISK_DATABASE_URL"] = "sqlite:///" + str(Path(directory) / "test.db")
-        os.environ["RISK_DEMO"] = "1"
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        module = importlib.import_module("backend.app")
-        # 在同一个线程走完整 ASGI 路由；短时钟保持受限运行环境中的回调响应。
-        loop = asyncio.new_event_loop()
+@pytest.fixture
+def api(tmp_path, monkeypatch, request):
+    database = tmp_path / "test.db"
+    source = getattr(request, "param", None)
+    if isinstance(source, Path):
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as original:
+            with closing(sqlite3.connect(database)) as copy:
+                original.backup(copy)
+    url = "sqlite:///" + database.as_posix()
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    monkeypatch.setenv("RISK_DATABASE_URL", url)
+    monkeypatch.setenv("RISK_PI_MODE", "demo")
+    monkeypatch.setenv("RISK_DEMO", "1")
 
-        async def heartbeat():
-            while True:
-                await asyncio.sleep(0.01)
+    monkeypatch.delenv("RISK_SOURCE_DATABASE_URL", raising=False)
+    from backend import models
 
-        ticker = loop.create_task(heartbeat())
-        lifecycle = module.app.router.lifespan_context(module.app)
-        loop.run_until_complete(lifecycle.__aenter__())
-        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=module.app), base_url="http://testserver")
+    module = importlib.import_module("backend.app")
+    if "report_batch" in request.fixturenames:
+        monkeypatch.setattr(module, "seed_database", lambda db: None)
+    engine = create_engine(url, connect_args={"check_same_thread": False}, pool_pre_ping=True)
+    event.listen(engine, "connect", models.sqlite_settings)
+    # 所有引用同一 sessionmaker 的模块和工作线程均使用本用例的库。
+    monkeypatch.setitem(models.SessionLocal.kw, "bind", engine)
+    monkeypatch.setattr(models, "DATABASE_URL", url)
+    monkeypatch.setattr(models, "engine", engine)
+    monkeypatch.setattr(module, "engine", engine)
+    # 在同一个线程走完整 ASGI 路由；短时钟保持受限运行环境中的回调响应。
+    loop = asyncio.new_event_loop()
 
-        class SynchronousASGIClient:
-            def request(self, method, path, **kwargs):
-                return loop.run_until_complete(client.request(method, path, **kwargs))
+    async def heartbeat():
+        while True:
+            await asyncio.sleep(0.01)
 
-            def get(self, path, **kwargs):
-                return self.request("GET", path, **kwargs)
+    ticker = loop.create_task(heartbeat())
+    lifecycle = module.app.router.lifespan_context(module.app)
+    loop.run_until_complete(lifecycle.__aenter__())
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=module.app), base_url="http://testserver")
 
-            def post(self, path, **kwargs):
-                return self.request("POST", path, **kwargs)
+    class SynchronousASGIClient:
+        def request(self, method, path, **kwargs):
+            return loop.run_until_complete(client.request(method, path, **kwargs))
 
-            def patch(self, path, **kwargs):
-                return self.request("PATCH", path, **kwargs)
+        def get(self, path, **kwargs):
+            return self.request("GET", path, **kwargs)
 
-        try:
-            yield SynchronousASGIClient()
-        finally:
-            loop.run_until_complete(client.aclose())
-            loop.run_until_complete(lifecycle.__aexit__(None, None, None))
-            ticker.cancel()
-            loop.run_until_complete(asyncio.gather(ticker, return_exceptions=True))
-            loop.close()
-            module.engine.dispose()
-        if previous is None:
-            os.environ.pop("RISK_DATABASE_URL", None)
-        else:
-            os.environ["RISK_DATABASE_URL"] = previous
-        if previous_mode is None:
-            os.environ.pop("RISK_PI_MODE", None)
-        else:
-            os.environ["RISK_PI_MODE"] = previous_mode
-        if previous_source is not None:
-            os.environ["RISK_SOURCE_DATABASE_URL"] = previous_source
+        def post(self, path, **kwargs):
+            return self.request("POST", path, **kwargs)
+
+        def patch(self, path, **kwargs):
+            return self.request("PATCH", path, **kwargs)
+
+    try:
+        yield SynchronousASGIClient()
+    finally:
+        loop.run_until_complete(client.aclose())
+        loop.run_until_complete(lifecycle.__aexit__(None, None, None))
+        ticker.cancel()
+        loop.run_until_complete(asyncio.gather(ticker, return_exceptions=True))
+        loop.run_until_complete(loop.shutdown_asyncgens())
+        loop.run_until_complete(loop.shutdown_default_executor())
+        loop.close()
+        engine.dispose()
+        for suffix in ("-wal", "-shm", "-journal", ""):
+            database.with_name(database.name + suffix).unlink(missing_ok=True)

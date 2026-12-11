@@ -145,3 +145,4 @@ code,pre {font-family:Consolas,"SFMono-Regular",monospace;font-variant-numeric:t
 @media (prefers-reduced-motion:reduce) {
   *,*::before,*::after {scroll-behavior:auto!important;animation-duration:0s!important;transition-duration:0s!important}
 }
+.scan-progress{display:flex;flex-wrap:wrap;gap:1rem;padding:0;list-style:none}.scan-progress li{color:#586971}.scan-progress [aria-current=step]{color:#075a47;font-weight:700;border-bottom:2px solid currentColor}

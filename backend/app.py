@@ -113,6 +113,8 @@ async def lifespan(app):
             seed_database(db)
     from .query_budget import reclaim_dead_owners
     reclaim_dead_owners()
+    from .risk_scans import recover_interrupted_scans
+    recover_interrupted_scans()
     try:
         yield
     finally:

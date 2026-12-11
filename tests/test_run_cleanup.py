@@ -2,27 +2,18 @@
 from datetime import date
 
 import pytest
-from sqlalchemy import create_engine, event, select
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import select
 
 
 @pytest.fixture
-def archive(api, tmp_path, monkeypatch):
-    from backend import app, models, risk_scans
+def archive(api):
+    from backend import models
 
-    engine = create_engine(f"sqlite:///{(tmp_path / 'archive.db').as_posix()}")
-    event.listen(engine, "connect", models.sqlite_settings)
-    sessions = sessionmaker(engine)
-    for module in (app, risk_scans):
-        monkeypatch.setattr(module, "SessionLocal", sessions)
-    try:
-        models.Base.metadata.create_all(engine)
-        with sessions.begin() as db:
-            db.add(models.Snapshot(id="snap", name="测试归档", data_date=date(2026, 9, 30), source="test"))
-            db.add(models.Organization(id="org", code="org", name="甲行", level=3))
-        yield sessions
-    finally:
-        engine.dispose()
+    sessions = models.SessionLocal
+    with sessions.begin() as db:
+        db.add(models.Snapshot(id="snap", name="测试归档", data_date=date(2026, 9, 30), source="test"))
+        db.add(models.Organization(id="org", code="org", name="甲行", level=3))
+    return sessions
 
 
 def _add_run(db, ident, *, kind=None, status="completed", auto_status=None, letter_status="draft"):

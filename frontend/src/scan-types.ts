@@ -93,7 +93,24 @@ export interface AutoReports {
   finished_at?: string | null;
 }
 
+export const scanStageLabels = { fetch: '取数中', validate: '口径校验', queue: '排队等待模型', synthesize: '全辖归并中', archive: '归档入库' } as const;
+type ScanStage = keyof typeof scanStageLabels;
+export interface ScanProgress {
+  current_stage: ScanStage | null;
+  stages: Partial<Record<ScanStage, { status: string; ms?: number }>>;
+}
+export interface ScanStatus extends ScanProgress {
+  id: string;
+  snapshot_id: string;
+  status: string;
+  scan_visible_at: string | null;
+  reports_finished_at: string | null;
+  auto_reports: AutoReports | null;
+  error: string | null;
+  error_info: Record<string, unknown> | null;
+}
 export interface RiskScan {
+  observability?: ScanProgress | null;
   auto_reports?: AutoReports;
   letter_drafts?: Record<string, LetterDiagnostics>;
   letter_failures?: Record<string, TraceDiagnostics & { org_id: string; org_name: string; error: string; updated_at: string; mode?: string }>;

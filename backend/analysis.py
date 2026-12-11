@@ -287,7 +287,8 @@ class PiAnalysisProvider:
 
     def _request(self, payload: JsonObject, budget_ms: int | None = None, *, on_timing=None) -> JsonObject:
         budget_ms = task_budget_ms() if budget_ms is None else budget_ms
-        with llm_slot(payload.get("operation"), budget_ms, run_id=_run_id(payload), on_timing=on_timing) as remaining_ms:
+        with llm_slot(payload.get("operation"), budget_ms, run_id=_run_id(payload), on_timing=on_timing,
+                      include_admission=payload.get("operation") == "synthesize_risks") as remaining_ms:
             return self._run_request(payload, remaining_ms)
 
     def _run_request(self, payload: JsonObject, budget_ms: int) -> JsonObject:

@@ -4,8 +4,6 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, event
-from sqlalchemy.orm import sessionmaker
 
 from quickbi_protocol_cases import TestQuickBiProtocol, json_reply, olap_form, protocol_endpoint
 from test_api_workflow import good
@@ -240,63 +238,67 @@ def test_ticket_visibility_does_not_expand_from_history(quickbi, monkeypatch):
     assert details[AMOUNT]["province_total"] is None and details[AMOUNT]["partial_total"] == "90.9"
 
 
-def test_http_risk_scan_honors_current_identity(quickbi, api, tmp_path, monkeypatch):
-    from backend import app, models, risk_scans
+def test_http_risk_scan_honors_current_identity(quickbi, api, monkeypatch):
+    from backend import models, risk_scans
     from backend.services import ServiceError
-    engine = create_engine(f"sqlite:///{(tmp_path / 'archive.db').as_posix()}", connect_args={"check_same_thread": False})
-    @event.listens_for(engine, "connect")
-    def foreign_keys(conn, _):
-        conn.execute("PRAGMA foreign_keys=ON")
-    try:
-        models.Base.metadata.create_all(engine)
-        sessions = sessionmaker(engine, expire_on_commit=False)
-        for module in (app, risk_scans):
-            monkeypatch.setattr(module, "SessionLocal", sessions)
-        monkeypatch.setenv("RISK_PI_MODE", "demo")
-        boot = good(api.get("/api/bootstrap"))
-        assert boot["meta"]["data_fetcher"] == "quickbi"
-        assert next(d for d in boot["risk_dimensions"] if d["id"] == "credit_risk")["executable"]
-        body = {"snapshot_id": CURRENT, "dimension_ids": ["credit_risk"], "auto_generate_reports": False}
-        full = good(api.post("/api/risk-scans", json=body))
-        assert full["status"] == "completed" and full["summary"]["org_count"] == 82
-        assert full["runtime"]["mode"] == "demo"
-        assert full["executive_summary"].startswith("全辖筛查定位")
-        monkeypatch.setenv("QB_COOKIE", "subject=branch-test")
-        monkeypatch.setenv("IDENTITY_PROVIDER", "ticket")
-        monkeypatch.setenv("QB_ACCESS_TICKET", "limited-test-ticket")
-        clipped = good(api.post("/api/risk-scans", json=body))
-        assert clipped["status"] == "completed" and clipped["id"] != full["id"]
-        assert clipped["summary"]["org_count"] == 9 and clipped["validation_summary"]["visibility"]["clipped"]
-        assert {r["org_id"] for r in clipped["society_results"]} == {f"B{i:03}" for i in range(9)}
-        assert any(r["issues"] for r in clipped["society_results"])
-        assert clipped["executive_summary"].startswith("可见行社筛查定位")
-        archived = good(api.get(f"/api/risk-scans/{clipped['id']}"))
-        assert archived["validation_summary"] == clipped["validation_summary"]
-        assert all(secret not in json.dumps(archived) for secret in
-                   ("limited-test-ticket", "subject=branch-test", "sample-secret", "sample-id"))
-        # 断开源表后，撰函核验仍用原扫描的全辖合计与权限范围。
-        query_count = len(quickbi.queries)
-        with sessions() as db:
-            for scan, expected_count in ((full, 82), (clipped, 9)):
-                run = db.get(models.AnalysisRun, scan["id"])
-                case = db.get(models.RiskCase, scan["society_results"][0]["case_id"])
-                package = risk_scans.fetched_from_scan_archive(db, run)
-                assert package["source_totals"][RATE]["province"]["value"] == "2.37"
-                assert len(package["organizations"]) == expected_count
-                result = risk_scans.run_letter_verified_operator(db, run, case, "benchmark_deviation",
-                                                                 {"indicator_id": RATE})
-                assert result["coverage"]["total_orgs"] == expected_count
-                if expected_count == 82:
-                    assert result["summary"]["baseline_method"] == "source_province_total"
-                    assert result["summary"]["baseline_value"] == "2.37"
-                    assert "deviation_exact" in result["checks_passed"]
-                    assert [r["org_id"] for r in result["rows"]] == [case.org_id]
-                    assert result["evidence_ids"] == [result["rows"][0]["evidence_id"]]
-                else:
-                    assert result["status"] == "blocked" and result["error"]["code"] == "CLIPPED_SCOPE"
-                with pytest.raises(ServiceError, match="org_ids"):
-                    risk_scans.run_letter_verified_operator(db, run, case, "consecutive_trend", {
-                        "indicator_id": RATE, "n_periods": 2, "direction": "up", "org_ids": ["B001"]})
-        assert len(quickbi.queries) == query_count
-    finally:
-        engine.dispose()
+    sessions = models.SessionLocal
+    boot = good(api.get("/api/bootstrap"))
+    assert boot["meta"]["data_fetcher"] == "quickbi"
+    assert next(d for d in boot["risk_dimensions"] if d["id"] == "credit_risk")["executable"]
+    body = {"snapshot_id": CURRENT, "dimension_ids": ["credit_risk"], "auto_generate_reports": False}
+    full = good(api.post("/api/risk-scans", json=body))
+    assert full["status"] == "completed" and full["summary"]["org_count"] == 82
+    assert full["runtime"]["mode"] == "demo"
+    assert full["executive_summary"].startswith("全辖筛查定位")
+    monkeypatch.setenv("QB_COOKIE", "subject=branch-test")
+    monkeypatch.setenv("IDENTITY_PROVIDER", "ticket")
+    monkeypatch.setenv("QB_ACCESS_TICKET", "limited-test-ticket")
+    clipped = good(api.post("/api/risk-scans", json=body))
+    assert clipped["status"] == "completed" and clipped["id"] != full["id"]
+    assert clipped["summary"]["org_count"] == 9 and clipped["validation_summary"]["visibility"]["clipped"]
+    assert {r["org_id"] for r in clipped["society_results"]} == {f"B{i:03}" for i in range(9)}
+    assert any(r["issues"] for r in clipped["society_results"])
+    assert clipped["executive_summary"].startswith("可见行社筛查定位")
+    archived = good(api.get(f"/api/risk-scans/{clipped['id']}"))
+    assert archived["validation_summary"] == clipped["validation_summary"]
+    assert all(secret not in json.dumps(archived) for secret in
+               ("limited-test-ticket", "subject=branch-test", "sample-secret", "sample-id"))
+    # 断开源表后，撰函核验仍用原扫描的全辖合计与权限范围。
+    query_count = len(quickbi.queries)
+    with sessions() as db:
+        for scan, expected_count in ((full, 82), (clipped, 9)):
+            run = db.get(models.AnalysisRun, scan["id"])
+            case = db.get(models.RiskCase, scan["society_results"][0]["case_id"])
+            package = risk_scans.fetched_from_scan_archive(db, run)
+            assert package["source_totals"][RATE]["province"]["value"] == "2.37"
+            assert len(package["organizations"]) == expected_count
+            result = risk_scans.run_letter_verified_operator(db, run, case, "benchmark_deviation",
+                                                             {"indicator_id": RATE})
+            assert result["coverage"]["total_orgs"] == expected_count
+            if expected_count == 82:
+                assert result["summary"]["baseline_method"] == "source_province_total"
+                assert result["summary"]["baseline_value"] == "2.37"
+                assert "deviation_exact" in result["checks_passed"]
+                assert [r["org_id"] for r in result["rows"]] == [case.org_id]
+                assert result["evidence_ids"] == [result["rows"][0]["evidence_id"]]
+            else:
+                assert result["status"] == "blocked" and result["error"]["code"] == "CLIPPED_SCOPE"
+            with pytest.raises(ServiceError, match="org_ids"):
+                risk_scans.run_letter_verified_operator(db, run, case, "consecutive_trend", {
+                    "indicator_id": RATE, "n_periods": 2, "direction": "up", "org_ids": ["B001"]})
+    assert len(quickbi.queries) == query_count
+
+
+def test_quickbi_request_id_replays_only_for_same_identity(quickbi, api):
+    from backend.risk_scans import ScanInput, create_scan
+
+    data = ScanInput(snapshot_id=CURRENT, dimension_ids=["credit_risk"], auto_generate_reports=False,
+                     client_request_id="same-submission")
+    first = create_scan(data, identity={"user_id": "test-a"})
+    fetched = len(quickbi.queries)
+    assert first["status"] == "completed" and fetched > 0
+    repeated = create_scan(data, identity={"user_id": "test-a"})
+    assert repeated["id"] == first["id"] and len(quickbi.queries) == fetched
+    other = create_scan(data, identity={"user_id": "test-b"})
+    assert other["status"] == "completed" and other["id"] != first["id"]
+    assert len(quickbi.queries) > fetched
