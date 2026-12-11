@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import { runRequest, toolStream } from "../dist/runtime.js";
 
 const candidate = id => ({ org_id: id, org_name: `${id}行社`, signals: [
@@ -12,6 +14,129 @@ const candidate = id => ({ org_id: id, org_name: `${id}行社`, signals: [
 ] });
 const request = { operation: "synthesize_risks", budget_ms: 30000, knowledge_prompt: "参考口径", dimension_ids: ["credit_risk"],
   validation_summary: {}, candidates: [candidate("a"), candidate("b"), candidate("c")] };
+
+function submissionFor(c) {
+  return { issues: [{ org_id: c.org_id, dimension_id: "credit_risk", aspect: "不良变化", severity: "关注",
+    title: "不良变化", cause_analysis: "待核实", check_suggestion: "核对明细", evidence_ids: [c.signals[0].evidence_id] }],
+    summary: "需核对明细" };
+}
+
+test("静态前缀、四组定性示例及指纹跨批复用，裁卡仅取本批信号和观测", async () => {
+  const candidates = [candidate("a"), candidate("b")];
+  candidates[0].signals[0].indicator_id = "signal";
+  candidates[0].evidence[1].indicator_id = "fallback";
+  candidates[0].evidence[2].indicator_id = "alias";
+  candidates[1].evidence[2].indicator_id = "context";
+  const card = name => ({ name, risk_and_transmission: "传导", scope_boundaries: "范围", calculation: "计算",
+    bank_calculation: "本行口径", core_standards: "标准" });
+  const knowledge_bundle = { global_rules: ["全局口径"], focus_note: "本次关注点", cards_by_indicator: {
+    signal: card("信号卡"), fallback: card("反查卡"), alias: card("信号卡"), context: card("关联卡"), unused: card("未用卡"),
+  } };
+  const prefixes = [], contexts = [];
+  const streamFn = (model, context) => {
+    prefixes.push(context.messages.find(m => m.role === "system").content);
+    const tail = JSON.parse(context.messages.at(-1).content);
+    contexts.push(tail);
+    return toolStream(model, "submit_risk_synthesis", submissionFor(tail.candidates[0]));
+  };
+  const env = { RISK_SYNTH_BATCH_SIZE: "1" };
+  const result = await runRequest({ ...request, candidates, knowledge_bundle }, { env, streamFn });
+  assert.equal(prefixes[0], prefixes[1]);
+  assert.match(prefixes[0], /全局口径/);
+  assert.doesNotMatch(prefixes[0], /本次关注点|参考口径|信号卡|反查卡|关联卡/);
+  for (const field of ["title", "cause_analysis", "check_suggestion", "summary"])
+    assert.match(prefixes[0], new RegExp(field + " 禁止「.+?」，允许「.+?」"));
+  assert.equal(result.prompt_version, "v2+" + createHash("sha256").update(prefixes[0]).digest("hex").slice(0, 8));
+  assert.deepEqual(contexts.map(ctx => ctx.knowledge_cards.map(c => c.name)), [["信号卡", "反查卡"], ["关联卡"]]);
+  assert.ok(contexts.every(ctx => ctx.focus_note === knowledge_bundle.focus_note));
+  await runRequest({ ...request, candidates: [candidates[0]] }, { env, streamFn });
+  assert.match(prefixes.at(-1), /参考口径/);
+});
+
+test("同波全部成功和失败批均可诊断，首个失败终止后续波次", async () => {
+  const candidates = ["a", "b", "c", "d"].map(candidate);
+  const env = { RISK_SYNTH_BATCH_SIZE: "1", RISK_SYNTH_CONCURRENCY: "3" };
+  const dispatched = [];
+  const streamFn = (model, context) => {
+    const [org] = JSON.parse(context.messages.at(-1).content).candidates;
+    dispatched.push(org.org_id);
+    if (org.org_id !== "b") throw { message: "服务不可用", status: 503 };
+    return toolStream(model, "submit_risk_synthesis", submissionFor(org));
+  };
+  await assert.rejects(runRequest({ ...request, candidates }, { env, streamFn }), err => {
+    const { summary_stats: stats, batch_summaries: batches, prompt_version, trace } = err.diagnostics;
+    assert.equal(err.code, "PROVIDER_ERROR");
+    assert.deepEqual([err.error_info.batch_id, err.error_info.org_ids, err.error_info.phase, err.error_info.http_status],
+      ["b001", ["a"], "synthesize", 503]);
+    assert.deepEqual(batches.map(b => [b.batch_id, b.wave_index, b.status, b.requests]), [
+      ["b001", 1, "failed", 1], ["b002", 1, "ok", 1], ["b003", 1, "failed", 1], ["b004", 2, "not_started", 0],
+    ]);
+    assert.deepEqual(stats.batches, { planned: 4, started: 3, ok: 1, failed: 2, timeout: 0, not_started: 1 });
+    assert.deepEqual(stats.error_codes, { PROVIDER_ERROR: 2 });
+    assert.equal(stats.requests, 3);
+    assert.equal(stats.first_submit_passed, 1);
+    assert.equal(stats.trace_events_kept, trace.length);
+    assert.match(prompt_version, /^v2\+[0-9a-f]{8}$/);
+    return true;
+  });
+  assert.deepEqual(dispatched, ["a", "b", "c"]);
+});
+
+test("单批轨迹超限时，整单仍按截断前的真实请求、重投和拒绝码统计", async () => {
+  const candidates = [candidate("a"), candidate("b")];
+  const attempts = {};
+  const streamFn = async (model, context, options) => {
+    const [org] = JSON.parse(context.messages.at(-1).content).candidates;
+    const id = org.org_id;
+    attempts[id] = (attempts[id] ?? 0) + 1;
+    await options.onPayload({ org: id }, model);
+    const submission = submissionFor(org);
+    if (id === "a") {
+      const text = "待核查".repeat(300);
+      submission.issues = Array(85).fill({ ...submission.issues[0], title: text, cause_analysis: text, check_suggestion: text });
+      if (attempts[id] === 1) submission.summary = "增加12户";
+    }
+    return toolStream(model, "submit_risk_synthesis", submission);
+  };
+  const { trace, runtime, summary_stats: stats, batch_summaries, prompt_version } = await runRequest(
+    { ...request, candidates }, { env: { RISK_SYNTH_BATCH_SIZE: "1" }, streamFn });
+  assert.equal(runtime.trace_truncated, true);
+  assert.equal(stats.trace_events_seen, 6);
+  assert.equal(stats.trace_events_kept, trace.length);
+  assert.ok(trace.length < stats.trace_events_seen);
+  assert.ok(Buffer.byteLength(JSON.stringify({ trace, runtime, summary_stats: stats, batch_summaries, prompt_version })) <= 1024 * 1024);
+  assert.deepEqual([stats.requests, stats.tool_calls, stats.first_submit_total, stats.first_submit_passed, stats.semantic_retries],
+    [3, 3, 2, 1, 1]);
+  assert.deepEqual(stats.rejection_codes, { NUMERIC_FACT: 1 });
+  assert.deepEqual(stats.tokens, { input: null, output: null, total: null, cache_read: null });
+  const bytes = Buffer.byteLength(JSON.stringify({ org: "a" }));
+  assert.deepEqual(stats.first_payload_bytes, { min: bytes, median: bytes, max: bytes });
+  assert.deepEqual(batch_summaries.map(b => [b.submit_attempts, b.first_submit_ok]), [[2, false], [1, true]]);
+});
+
+test("超时批使整单失败，保留同波成功批，后续批未派发", async () => {
+  const env = { RISK_SYNTH_BATCH_SIZE: "1", RISK_SYNTH_CONCURRENCY: "2", RISK_PI_TIMEOUT_MS: "100" };
+  const streamFn = (model, context) => {
+    const [org] = JSON.parse(context.messages.at(-1).content).candidates;
+    if (org.org_id === "a") return createAssistantMessageEventStream();
+    return toolStream(model, "submit_risk_synthesis", submissionFor(org));
+  };
+  await assert.rejects(runRequest(request, { env, streamFn }), err => {
+    assert.deepEqual([err.code, err.error_info.batch_id], ["TIMEOUT", "b001"]);
+    assert.deepEqual(err.diagnostics.batch_summaries.map(batch => batch.status), ["timeout", "ok", "not_started"]);
+    assert.deepEqual(err.diagnostics.summary_stats.batches, { planned: 3, started: 2, ok: 1, failed: 1, timeout: 1, not_started: 1 });
+    return true;
+  });
+});
+
+test("模型配置失败仍能追溯归并前缀", async () => {
+  const demo = await runRequest(request, { env: {} });
+  await assert.rejects(runRequest(request, { env: { RISK_PI_MODE: "model" } }), err => {
+    assert.deepEqual([err.code, err.error_info.phase, err.diagnostics.prompt_version],
+      ["CONFIG_ERROR", "synthesize", demo.prompt_version]);
+    return true;
+  });
+});
 
 test("多批次归并保留同一风险方面的信号及关联指标", async () => {
   const candidates = Array.from({ length: 82 }, (_, index) => candidate(index === 0 ? "a" : "org-" + index));
@@ -153,8 +278,11 @@ test("定量内容被拦截，模型收到命中原文及对应事项或综述�
   }
 });
 
-test("归并最多并发六批，每批五家，输出预算受模型上限约束", async () => {
-  const candidates = Array.from({ length: 31 }, (_, i) => candidate("org-" + i));
+for (const [name, env, expectedPeak, expectedSizes] of [
+  ["默认配置", {}, 6, [5, 5, 5, 5, 5, 5, 1]],
+  ["自定义配置", { RISK_SYNTH_CONCURRENCY: "2", RISK_SYNTH_BATCH_SIZE: "3" }, 2, [3, 3, 3, 1]],
+]) test(`归并并发、分批及输出预算：${name}`, async () => {
+  const candidates = Array.from({ length: expectedSizes.reduce((sum, size) => sum + size) }, (_, i) => candidate("org-" + i));
   let active = 0, peak = 0;
   const sizes = [], budgets = [];
   const streamFn = async (model, context, options) => {
@@ -171,10 +299,19 @@ test("归并最多并发六批，每批五家，输出预算受模型上限约�
         evidence_ids: [c.signals[0].evidence_id] })),
     });
   };
-  await runRequest({ ...request, candidates }, { env: {}, streamFn });
-  assert.deepEqual(sizes, [5, 5, 5, 5, 5, 5, 1]);
-  assert.equal(peak, 6);
+  await runRequest({ ...request, candidates }, { env, streamFn });
+  assert.deepEqual(sizes, expectedSizes);
+  assert.equal(peak, expectedPeak);
   for (const [actual, limit] of budgets) assert.equal(actual, Math.min(10000, limit));
+});
+
+test("归并拒绝非法并发和批大小", async () => {
+  for (const [name, max] of [["RISK_SYNTH_CONCURRENCY", 12], ["RISK_SYNTH_BATCH_SIZE", 20]]) {
+    for (const value of ["0", "abc", "99", "1.5", ""]) {
+      await assert.rejects(runRequest(request, { env: { [name]: value } }),
+        { code: "CONFIG_ERROR", message: `${name}须为1至${max}之间的整数` });
+    }
+  }
 });
 
 test("归并单次默认预算、显式覆盖和整批截止时间", async t => {

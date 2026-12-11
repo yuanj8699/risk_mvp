@@ -1,5 +1,7 @@
 """全辖扫描的业务口径与真实导入测试库端到端回归。"""
 from io import BytesIO
+from datetime import datetime
+from hashlib import sha256
 from pathlib import Path
 import re
 import sqlite3
@@ -164,7 +166,7 @@ def test_real_82_society_scan_and_follow_up(api, tmp_path, monkeypatch):
     import json
     synthesize = risk_scans.provider.synthesize_risks
 
-    def check_prompt(prompt, selected, validation, candidates):
+    def check_prompt(prompt, selected, validation, candidates, **kwargs):
         payload = json.loads(prompt)
         assert {dim["id"] for dim in payload["dimensions"]} == set(selected)
         assert len(payload["global_rules"]) == 5
@@ -176,7 +178,15 @@ def test_real_82_society_scan_and_follow_up(api, tmp_path, monkeypatch):
         assert {card["name"] for card in payload["kb_cards"]} == expected
         assert all(card["risk_and_transmission"] for card in payload["kb_cards"])
         assert len(prompt) < 50_000
-        return synthesize(prompt, selected, validation, candidates)
+        bundle = kwargs["knowledge_bundle"]
+        assert bundle["global_rules"] == payload["global_rules"]
+        involved = {row["indicator_id"] for c in candidates for row in c["signals"] + c["evidence"]}
+        from backend.risk_knowledge import get_card_by_name
+        expected_ids = {key for key in involved if key in bound and get_card_by_name(bound[key]["name"])}
+        assert bundle["cards_by_indicator"].keys() == expected_ids
+        assert all(card["name"] == bound[key]["name"] and "aliases" not in card
+                   for key, card in bundle["cards_by_indicator"].items())
+        return synthesize(prompt, selected, validation, candidates, **kwargs)
 
     monkeypatch.setattr(risk_scans.provider, "synthesize_risks", check_prompt)
     assert len(good(api.get("/api/risk-dimensions"))) == 6
@@ -188,7 +198,20 @@ def test_real_82_society_scan_and_follow_up(api, tmp_path, monkeypatch):
     assert scan["validation_summary"]["total_org_count"] == 82
     assert scan["executive_summary"] and scan["trace"]
     assert scan["runtime"]["mode"] == "demo"
-    assert good(api.get(f"/api/risk-scans/{scan['id']}"))["id"] == scan["id"]
+    detail = good(api.get(f"/api/risk-scans/{scan['id']}"))
+    assert detail["id"] == scan["id"]
+    obs = detail["observability"]
+    assert set(obs["stages"]) == {"fetch", "validate", "queue", "synthesize", "archive"}
+    assert all(stage["status"] == "ok" and stage["ms"] >= 0 for stage in obs["stages"].values())
+    assert sum(stage["ms"] for stage in obs["stages"].values()) == obs["scan_wall_ms"]
+    assert datetime.fromisoformat(obs["scan_visible_at"]) >= datetime.fromisoformat(obs["started_at"])
+    assert obs["reports_finished_at"] is None
+    for key, filename in (("kb_version", "indicator_knowledge_v1.json"), ("rules_version", "risk_hard_rules.json")):
+        raw = (source.parents[1] / "backend" / filename).read_bytes()
+        assert obs["versions"][key] == "v1+" + sha256(raw).hexdigest()[:8]
+    assert re.fullmatch(r"v2\+[a-f0-9]{8}", obs["versions"]["prompt_version"])
+    assert detail["summary_stats"]["batches"]["ok"] == len(detail["batch_summaries"]) > 0
+    assert "batch_summaries" not in good(api.get("/api/risk-scans"))[0]
     assert scan["id"] not in {row["id"] for row in good(api.get("/api/runs"))}
     assert (good(api.get("/api/bootstrap"))["latest_run"] or {}).get("id") != scan["id"]
     risk_societies = [row for row in scan["society_results"] if row["issues"]]

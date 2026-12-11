@@ -1,7 +1,8 @@
 /** 全辖候选按小批次交给 Pi 综合归并；事实由后端冻结，归并只生成需复核的解释。 */
 import type { AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 import { Type } from "@earendil-works/pi-ai";
-import type { AgentTrace, RuntimeInfo, SynthesisCandidate, SynthesisIssue, SynthesizeRequest, SynthesizeResult } from "./contracts.js";
+import { createHash } from "node:crypto";
+import type { AgentTrace, BatchSample, BatchSummary, RuntimeInfo, SummaryStats, SynthesisCandidate, SynthesisIssue, SynthesizeRequest, SynthesizeResult } from "./contracts.js";
 import { RiskAgentError, runAgent, toolStream, type Config } from "./runtime.js";
 import { boundedDiagnostics } from "./model-tap.js";
 
@@ -150,7 +151,29 @@ function validateSubmission(result: Submission, candidates: SynthesisCandidate[]
     throw new Error("不能遗漏候选机构的风险方面");
 }
 
-async function synthesizeBatch(request: SynthesizeRequest, candidates: SynthesisCandidate[], cfg: Config, deadline: number) {
+const discipline = "你是银行风险分析助手。基于内置参考筛查和真实观测归并事项，关联解释指标与历史观察；明确成因尚待核实，不得认定责任或编造事实。自由文本可以使用定性概括，不填写具体指标金额、笔数、户数、比率、百分点、增幅或名次，具体数据由引用证据呈现。每批综述写一至两句。每个风险方面至少一项，每项引用该机构对应触发信号的证据，关联其他证据也只能引用同机构有效观测。请调用提交工具。";
+const examples = [
+  "title 禁止「余额增加150万元」，允许「余额变化需关注」",
+  "cause_analysis 禁止「不良率上升0.05个百分点，逾期占比三成」，允许「不良变化可能与逾期迁徙有关，需核对分类明细」",
+  "check_suggestion 禁止「请核对排名第77位及新增12户」，允许「请核对同口径排序和新增客户清单」",
+  "summary 禁止「增幅2.7%，位列前10名」，允许「本期变化需结合历史观测和同口径机构进一步核实」",
+];
+
+/** 信号可只带证据 ID，按同机构冻结观测反查。多个指标对应同名卡时只发送一次。 */
+function batchCards(bundle: NonNullable<SynthesizeRequest["knowledge_bundle"]>, candidates: SynthesisCandidate[]) {
+  const cards = new Map<string, (typeof bundle.cards_by_indicator)[string]>();
+  for (const candidate of candidates) {
+    const evidence = new Map(candidate.evidence.map(e => [e.evidence_id, e.indicator_id]));
+    const indicators = [...candidate.signals.map(s => s.indicator_id ?? evidence.get(s.evidence_id)), ...evidence.values()];
+    for (const id of indicators) {
+      const card = typeof id === "string" && Object.hasOwn(bundle.cards_by_indicator, id) ? bundle.cards_by_indicator[id] : undefined;
+      if (card && !cards.has(card.name)) cards.set(card.name, card);
+    }
+  }
+  return [...cards.values()];
+}
+
+async function synthesizeBatch(request: SynthesizeRequest, candidates: SynthesisCandidate[], cfg: Config, deadline: number, systemPrompt: string) {
   let output: Submission | undefined;
   const tool: AgentTool = {
     name: "submit_risk_synthesis", label: "提交风险事项归并", description: "按机构和风险方面归并；每项引用本机构的触发证据和相关观测，不能捏造数值。",
@@ -166,37 +189,140 @@ async function synthesizeBatch(request: SynthesizeRequest, candidates: Synthesis
   const timeoutMs = cfg.env.RISK_PI_TIMEOUT_MS?.trim()
     ? cfg.limits.timeoutMs
     : Math.min(120000, Math.max(30000, remainingMs));
+  const bundle = request.knowledge_bundle;
+  const context = { dimension_ids: request.dimension_ids, validation_summary: request.validation_summary,
+    ...(bundle && { focus_note: bundle.focus_note, knowledge_cards: batchCards(bundle, candidates) }), candidates };
   return runAgent({ ...cfg, limits: { ...cfg.limits, timeoutMs } }, [tool], "分析输入的候选机构，合并同一风险方面的信号并提交事项。", () => output, remainingMs, {
     phase: "synthesize_risks", demoStream: demoStream(candidates), done: () => output !== undefined, maxTokens: 10000,
-    systemPrompt: `你是银行风险分析助手。基于内置参考筛查和真实观测归并事项，关联解释指标与历史观察；明确成因尚待核实，不得认定责任或编造事实。自由文本可以使用定性概括，不填写具体指标金额、笔数、户数、比率、百分点、增幅或名次，具体数据由引用证据呈现。每批综述写一至两句。每个风险方面至少一项，每项引用该机构对应触发信号的证据，关联其他证据也只能引用同机构有效观测。请调用提交工具。\n内置知识：\n${request.knowledge_prompt}`,
-    requestContext: () => ({ dimension_ids: request.dimension_ids, validation_summary: request.validation_summary, candidates }),
+    systemPrompt, requestContext: () => context,
   });
 }
 
-export async function synthesizeRisks(request: SynthesizeRequest, cfg: Config): Promise<SynthesizeResult> {
-  const started = performance.now(), deadline = Date.now() + request.budget_ms;
-  const batches: SynthesisCandidate[][] = [];
-  for (let i = 0; i < request.candidates.length; i += 5) batches.push(request.candidates.slice(i, i + 5));
-  const results: Awaited<ReturnType<typeof synthesizeBatch>>[] = [];
-  // 限制并发和单次上下文，失败时保留已经完成的诊断，不回退成演示结果。
-  for (let i = 0; i < batches.length; i += 6) {
-    if (Date.now() >= deadline) throw new RiskAgentError("TIMEOUT", "风险归并达到总时间上限", { trace: results.flatMap(r => r.trace) });
-    const completed = await Promise.allSettled(batches.slice(i, i + 6).map(batch => synthesizeBatch(request, batch, cfg, deadline)));
-    for (const entry of completed) {
-      if (entry.status === "fulfilled") results.push(entry.value);
-      else {
-        const error = entry.reason instanceof RiskAgentError ? entry.reason : new RiskAgentError("RUNTIME_ERROR", "风险归并未完成");
-        error.diagnostics = boundedDiagnostics({ trace: [...results.flatMap(r => r.trace), ...(error.diagnostics?.trace ?? [])], runtime: error.diagnostics?.runtime });
-        throw error;
-      }
+function synthesisLimit(env: NodeJS.ProcessEnv, name: string, fallback: number, max: number): number {
+  const raw = env[name]?.trim();
+  if (raw === undefined) return fallback;
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || value < 1 || value > max)
+    throw new RiskAgentError("CONFIG_ERROR", `${name}须为1至${max}之间的整数`);
+  return value;
+}
+
+function percentile(sorted: number[], fraction: number): number | null {
+  if (!sorted.length) return null;
+  const index = (sorted.length - 1) * fraction;
+  const lower = Math.floor(index);
+  return sorted[lower] + (sorted[Math.ceil(index)] - sorted[lower]) * (index - lower);
+}
+
+/** 从运行时尚未截断的批统计合计，只有实际收到供应商计数时才累加 token。 */
+function summarize(batches: BatchSummary[], samples: BatchSample[]): SummaryStats {
+  const durations = batches.flatMap(b => b.duration_ms === null ? [] : [b.duration_ms]).sort((a, b) => a - b);
+  const payloads = samples.flatMap(s => s.first_payload_bytes === null ? [] : [s.first_payload_bytes]).sort((a, b) => a - b);
+  const stats: SummaryStats = {
+    batches: { planned: batches.length, started: durations.length, ok: 0, failed: 0, timeout: 0, not_started: 0 },
+    first_submit_passed: 0, first_submit_total: 0, semantic_retries: 0, requests: 0, tool_calls: 0,
+    error_codes: {}, rejection_codes: {},
+    first_payload_bytes: { min: payloads[0] ?? null, median: percentile(payloads, 0.5), max: payloads.at(-1) ?? null },
+    batch_duration_ms: { p50: percentile(durations, 0.5), p95: percentile(durations, 0.95), max: durations.at(-1) ?? null },
+    tokens: { input: null, output: null, total: null, cache_read: null }, trace_events_seen: 0, trace_events_kept: 0,
+  };
+  for (const b of batches) {
+    stats.batches[b.status]++;
+    if (b.status === "timeout") stats.batches.failed++; // 超时包含在已失败批数内。
+    if (b.error_code) stats.error_codes[b.error_code] = (stats.error_codes[b.error_code] ?? 0) + 1;
+    if (b.first_submit_ok !== null) stats.first_submit_total++;
+    if (b.first_submit_ok) stats.first_submit_passed++;
+  }
+  for (const sample of samples) {
+    stats.requests += sample.requests;
+    stats.tool_calls += sample.tool_calls;
+    stats.semantic_retries += sample.semantic_retries;
+    stats.trace_events_seen += sample.trace_events_seen;
+    for (const [code, count] of Object.entries(sample.rejection_codes))
+      stats.rejection_codes[code] = (stats.rejection_codes[code] ?? 0) + count;
+    for (const key of ["input", "output", "total", "cache_read"] as const) {
+      const value = sample.tokens[key];
+      if (value !== null) stats.tokens[key] = (stats.tokens[key] ?? 0) + value;
     }
   }
-  const trace: AgentTrace[] = results.flatMap(r => r.trace);
+  return stats;
+}
+
+export function synthesisPrompt(request: SynthesizeRequest) {
+  const rules = request.knowledge_bundle?.global_rules.join("\n") ?? request.knowledge_prompt;
+  const prefix = [discipline, "内置知识：", rules, ...examples].join("\n");
+  return { prefix, prompt_version: "v2+" + createHash("sha256").update(prefix).digest("hex").slice(0, 8) };
+}
+
+export async function synthesizeRisks(request: SynthesizeRequest, cfg: Config,
+  { prefix, prompt_version } = synthesisPrompt(request)): Promise<SynthesizeResult> {
+  const started = performance.now(), deadline = Date.now() + request.budget_ms;
+  const batches: SynthesisCandidate[][] = [];
+  const concurrency = synthesisLimit(cfg.env, "RISK_SYNTH_CONCURRENCY", 6, 12);
+  const batchSize = synthesisLimit(cfg.env, "RISK_SYNTH_BATCH_SIZE", 5, 20);
+  for (let i = 0; i < request.candidates.length; i += batchSize) batches.push(request.candidates.slice(i, i + batchSize));
+  const batch_summaries: BatchSummary[] = batches.map((batch, i) => ({
+    batch_id: "b" + String(i + 1).padStart(3, "0"), wave_index: Math.floor(i / concurrency) + 1,
+    org_ids: batch.map(c => c.org_id), status: "not_started", duration_ms: null,
+    requests: 0, submit_attempts: 0, first_submit_ok: null, error_code: null, error_message: null,
+  }));
+  const results: Submission[] = [], samples: BatchSample[] = [], trace: AgentTrace[] = [];
+  let failure: RiskAgentError | undefined, truncated = false;
+  // 等本波全部结束，再决定是否派发下一波。主错误按批次顺序选取。
+  for (let i = 0; i < batches.length; i += concurrency) {
+    if (Date.now() >= deadline) {
+      failure = new RiskAgentError("TIMEOUT", "风险归并达到总时间上限");
+      break;
+    }
+    const waveStarted = performance.now();
+    const completed = await Promise.allSettled(batches.slice(i, i + concurrency).map(batch => synthesizeBatch(request, batch, cfg, deadline, prefix)));
+    for (const [offset, entry] of completed.entries()) {
+      const summary = batch_summaries[i + offset];
+      let sample: BatchSample | undefined, events: AgentTrace[] = [];
+      if (entry.status === "fulfilled") {
+        const run = entry.value;
+        results.push(run.value);
+        sample = run.batchSample;
+        events = run.trace;
+        truncated ||= Boolean(run.runtime.trace_truncated);
+        summary.status = "ok";
+      } else {
+        const error: RiskAgentError = entry.reason instanceof RiskAgentError ? entry.reason : new RiskAgentError("RUNTIME_ERROR", "风险归并未完成");
+        sample = error.batchSample;
+        events = error.diagnostics?.trace ?? [];
+        truncated ||= Boolean(error.diagnostics?.truncated);
+        summary.status = error.code === "TIMEOUT" ? "timeout" : "failed";
+        summary.error_code = error.error_info.code;
+        summary.error_message = error.error_info.message;
+        if (!failure) {
+          failure = error;
+          Object.assign(failure.error_info, { batch_id: summary.batch_id, org_ids: summary.org_ids });
+        }
+      }
+      summary.duration_ms = sample?.duration_ms ?? performance.now() - waveStarted;
+      if (sample) {
+        samples.push(sample);
+        summary.requests = sample.requests;
+        summary.submit_attempts = sample.submit_attempts;
+        summary.first_submit_ok = sample.first_submit_ok;
+      }
+      trace.push(...events.map(event => ({ ...event, batch_id: summary.batch_id })));
+    }
+    if (failure) break;
+  }
+  const summary_stats = summarize(batch_summaries, samples);
   const runtime: RuntimeInfo = { framework: "pi-agent-core", version: "1.4.0", provider: cfg.model.provider, model: cfg.model.id,
-    requests: results.reduce((n, r) => n + r.runtime.requests, 0), tool_calls: results.reduce((n, r) => n + r.runtime.tool_calls, 0),
-    mode: cfg.mode, llm_connected: cfg.mode === "model", duration_ms: performance.now() - started };
+    requests: summary_stats.requests, tool_calls: summary_stats.tool_calls,
+    mode: cfg.mode, llm_connected: cfg.mode === "model", duration_ms: performance.now() - started, trace_truncated: truncated };
+  const diagnostics = boundedDiagnostics({ trace, runtime, truncated, batch_summaries, summary_stats, prompt_version });
+  if (failure) {
+    failure.error_info.phase = "synthesize";
+    failure.diagnostics = diagnostics;
+    throw failure;
+  }
   const scope = request.validation_summary.visibility?.clipped === true ? "可见行社" : "全辖";
-  return { mode: `pi-${cfg.mode}`, issues: results.flatMap(r => r.value.issues),
-    executive_summary: request.candidates.length ? `${scope}筛查定位 ${request.candidates.length} 家存在参考筛查信号的行社。${[...new Set(results.map(r => r.value.summary))].join(" ")}` : "本次参考筛查未定位到命中信号的行社；缺源和缺数情况请结合口径校验摘要查看。",
-    trace, runtime };
+  return { mode: `pi-${cfg.mode}`, issues: results.flatMap(r => r.issues),
+    executive_summary: request.candidates.length ? `${scope}筛查定位 ${request.candidates.length} 家存在参考筛查信号的行社。${[...new Set(results.map(r => r.summary))].join(" ")}` : "本次参考筛查未定位到命中信号的行社；缺源和缺数情况请结合口径校验摘要查看。",
+    trace: diagnostics.trace, runtime: { ...runtime, trace_truncated: Boolean(diagnostics.truncated) },
+    prompt_version, summary_stats: diagnostics.summary_stats, batch_summaries };
 }

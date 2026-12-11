@@ -10,10 +10,13 @@ import { BusinessMcpClient, BusinessToolError, MCP_TOOL_NAMES } from "./mcp-busi
 export class RiskAgentError extends Error {
     code;
     diagnostics;
+    error_info;
+    batchSample;
     constructor(code, message, diagnostics) {
         super(message);
         this.code = code;
         this.diagnostics = diagnostics;
+        this.error_info = { code, message, phase: null, batch_id: null, http_status: null, org_ids: [] };
     }
 }
 function invalidInput(message) {
@@ -53,6 +56,11 @@ export function validateRequest(value) {
         return { operation: value.operation, budget_ms: Number(value.budget_ms), brief: value.brief };
     }
     if (value.operation === "synthesize_risks") {
+        const bundle = value.knowledge_bundle;
+        if (bundle !== undefined && (!isRecord(bundle) || !isStringList(bundle.global_rules) ||
+            typeof bundle.focus_note !== "string" || !isRecord(bundle.cards_by_indicator) ||
+            !Object.values(bundle.cards_by_indicator).every(card => isRecord(card) && typeof card.name === "string")))
+            return invalidInput("风险归并知识包格式错误");
         if (!Number.isInteger(value.budget_ms) || Number(value.budget_ms) < 1 || Number(value.budget_ms) > 600000 ||
             typeof value.knowledge_prompt !== "string" || value.knowledge_prompt.length > 100000 ||
             !isStringList(value.dimension_ids) || !isRecord(value.validation_summary) ||
@@ -399,6 +407,27 @@ export function errorStream(model, error) {
     stream.push({ type: "error", reason: "error", error: response });
     return stream;
 }
+/** 归并批从完整事件统计实际发出的请求与提交；供应商缺报的 token 保留空值。 */
+function synthesisSample(trace, usages, duration_ms) {
+    const requests = trace.filter(event => event.event === "request");
+    const tools = trace.filter(event => event.event === "tool");
+    const submits = tools.filter(event => event.tool === "submit_risk_synthesis");
+    const rejection_codes = {};
+    for (const submit of submits.filter(event => event.status === "error")) {
+        const code = submit.error?.code ?? "TOOL_ERROR";
+        rejection_codes[code] = (rejection_codes[code] ?? 0) + 1;
+    }
+    const tokens = { input: null, output: null, total: null, cache_read: null };
+    for (const key of Object.keys(tokens)) {
+        const counts = usages.map(usage => usage[key]).filter((value) => value !== null);
+        if (counts.length)
+            tokens[key] = counts.reduce((sum, value) => sum + value, 0);
+    }
+    return { duration_ms, requests: requests.length, tool_calls: tools.length, submit_attempts: submits.length,
+        semantic_retries: submits.slice(0, -1).filter(event => event.status === "error").length,
+        first_submit_ok: submits.length ? submits[0].status === "ok" : null,
+        first_payload_bytes: requests[0]?.request_summary?.payload_bytes ?? null, tokens, rejection_codes, trace_events_seen: trace.length };
+}
 /** 目录、证据分析和代码探索共用Pi循环：限制调用次数、记录轨迹，仅接受工具提交的结构化结果。 */
 export async function runAgent(cfg, tools, prompt, output, remainingMs, scope) {
     const runStarted = performance.now();
@@ -408,6 +437,8 @@ export async function runAgent(cfg, tools, prompt, output, remainingMs, scope) {
     let failure;
     let submissionOnly = false;
     const trace = scope?.trace ?? [];
+    const usages = [];
+    const sample = () => phase === "synthesize_risks" ? synthesisSample(trace, usages, performance.now() - runStarted) : undefined;
     let modelResultBytes = 0;
     const stream = cfg.stream ?? scope?.demoStream ?? demoStream("select");
     let currentRequest;
@@ -450,12 +481,15 @@ export async function runAgent(cfg, tools, prompt, output, remainingMs, scope) {
                         role: "user", content: JSON.stringify(scope.requestContext()), timestamp: Date.now(),
                     }] } : context;
             currentTap = createModelTap(currentRequest, model, current, { ...options, maxTokens: Math.min(tokenBudget, model.maxTokens), apiKey: cfg.apiKey, maxRetries: 2 }, cfg.mode === "model", secrets);
+            if (phase === "synthesize_risks")
+                usages.push(currentTap.tokens);
             try {
                 return await stream(model, current, currentTap.options);
             }
             catch (error) {
                 failure = new RiskAgentError("PROVIDER_ERROR", "Pi模型请求失败；请核对接口、认证与服务状态");
                 currentTap?.finish(undefined, error);
+                failure.error_info.http_status = safeError(error, secrets).http_status;
                 return errorStream(model, failure.message);
             }
         },
@@ -524,8 +558,11 @@ export async function runAgent(cfg, tools, prompt, output, remainingMs, scope) {
                     status: event.isError || (details?.exit_code !== undefined && details.exit_code !== 0) ? "error" : "ok",
                     execution_id: details?.execution_id, exit_code: details?.exit_code, evidence_ids: details?.evidence_ids, plan_id: details?.plan_id });
                 const failed = active.entry.status === "error";
-                if (failed)
-                    active.entry.error = safeError(new Error(event.result.content.filter((block) => block.type === "text").map((block) => block.text ?? "").join("\n")), secrets, event.isError ? "TOOL_ERROR" : "PYTHON_EXIT_ERROR");
+                if (failed) {
+                    const feedback = event.result.content.filter((block) => block.type === "text").map((block) => block.text ?? "").join("\n");
+                    const numeric = event.toolName === "submit_risk_synthesis" && feedback.includes("包含定量表述");
+                    active.entry.error = safeError(feedback, secrets, numeric ? "NUMERIC_FACT" : event.isError ? "TOOL_ERROR" : "PYTHON_EXIT_ERROR");
+                }
                 if (failed && !failure) {
                     const attempt = (recoveries.get(event.toolName) ?? 0) + 1;
                     recoveries.set(event.toolName, attempt);
@@ -569,8 +606,11 @@ export async function runAgent(cfg, tools, prompt, output, remainingMs, scope) {
         const value = output(last?.role === "assistant" ? last : undefined);
         if (value === undefined)
             throw new RiskAgentError("INVALID_OUTPUT", "Pi Agent未提交有效结构化结果");
-        const bounded = boundedDiagnostics({ trace, runtime: runtime() });
-        return { value, trace: bounded.trace, runtime: { ...runtime(), ...(bounded.truncated ? { trace_truncated: true } : {}) } };
+        const batchSample = sample(), info = runtime();
+        const bounded = boundedDiagnostics({ trace, runtime: info });
+        if (bounded.truncated)
+            info.trace_truncated = true;
+        return { value, trace: bounded.trace, runtime: info, batchSample };
     }
     catch (error) {
         const safe = error instanceof RiskAgentError ? error : new RiskAgentError("RUNTIME_ERROR", "Pi执行未完成");
@@ -580,6 +620,15 @@ export async function runAgent(cfg, tools, prompt, output, remainingMs, scope) {
             active.entry.duration_ms = performance.now() - active.started;
             active.entry.error = safeError(safe, secrets);
         }
+        safe.error_info.phase = phase === "synthesize_risks" ? "synthesize" : phase;
+        if (safe.code === "PROVIDER_ERROR") {
+            const lastStatus = currentRequest?.http_attempts?.at(-1)?.status_code;
+            if (lastStatus && lastStatus >= 400)
+                safe.error_info.http_status ??= lastStatus;
+            if (safe.error_info.http_status)
+                safe.error_info.message = `模型服务请求失败（HTTP ${safe.error_info.http_status}）`;
+        }
+        safe.batchSample = sample();
         safe.diagnostics = boundedDiagnostics({ trace, runtime: runtime() });
         throw safe;
     }
@@ -794,6 +843,21 @@ async function rewriteSelection(request, cfg) {
 }
 export async function runRequest(raw, options = {}) {
     const request = validateRequest(raw);
+    if (request.operation === "synthesize_risks") {
+        const { synthesizeRisks, synthesisPrompt } = await import("./risk-synthesis.js");
+        const prompt = synthesisPrompt(request);
+        try {
+            return await synthesizeRisks(request, loadConfig(options), prompt);
+        }
+        catch (error) {
+            // 配置失败也能定位本次请求原本使用的提示词。
+            if (error instanceof RiskAgentError) {
+                error.error_info.phase = "synthesize";
+                error.diagnostics ??= { trace: [], prompt_version: prompt.prompt_version };
+            }
+            throw error;
+        }
+    }
     const cfg = loadConfig(request.operation === 'draft_risk_letter'
         ? { ...options, limits: { requests: 10, tools: 16, timeoutMs: request.budget_ms, ...options.limits } }
         : options);
@@ -802,10 +866,6 @@ export async function runRequest(raw, options = {}) {
     if (request.operation === 'draft_risk_letter') {
         const { draftRiskLetter } = await import('./risk-letter.js');
         return draftRiskLetter(request, cfg);
-    }
-    if (request.operation === "synthesize_risks") {
-        const { synthesizeRisks } = await import("./risk-synthesis.js");
-        return synthesizeRisks(request, cfg);
     }
     if (request.operation === "follow_up") {
         const { answerFollowUp } = await import("./follow-up.js");

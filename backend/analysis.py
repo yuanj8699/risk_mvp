@@ -6,15 +6,20 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import shutil
+import re
 import subprocess
 import sys
 import signal
 import time
 from typing import Any, NotRequired, TypedDict, cast
+
+from .analysis_errors import AnalysisError, host_error_info, log_phase, safe_message
+from .llm_gate import llm_slot, operation_lane
 
 
 JsonObject = dict[str, Any]
@@ -24,6 +29,8 @@ RUNNER_PATH = AGENT_DIR / "dist" / "runner.js"
 PROCESS_CLEANUP_SECONDS = 10
 DIAGNOSTIC_MAX_EVENTS = 1000
 DIAGNOSTIC_MAX_BYTES = 1024 * 1024
+logger = logging.getLogger(__name__)
+DIAGNOSTIC_FIELDS = ("runtime", "truncated", "summary_stats", "batch_summaries", "prompt_version")
 
 
 def task_budget_ms(setting: str = "RISK_PI_BATCH_TIMEOUT_MS", default: str = "360000") -> int:
@@ -79,14 +86,6 @@ class CaseAnalysis(TypedDict):
     trace: list[JsonObject]
 
 
-class AnalysisError(RuntimeError):
-    """Agent 配置、执行或协议失败；上层将其转换为可读的 API 错误。"""
-
-    def __init__(self, message: str, *, diagnostics: JsonObject | None = None):
-        super().__init__(message)
-        self.diagnostics = diagnostics
-
-
 def _validate_diagnostics(value: Any) -> JsonObject:
     """只验证跨进程诊断的结构与持久化上限；脱敏和有标记的截断由Node完成。"""
     if not isinstance(value, dict) or not isinstance(value.get("trace"), list):
@@ -97,6 +96,16 @@ def _validate_diagnostics(value: Any) -> JsonObject:
         raise AnalysisError("Pi Agent诊断格式错误：runtime必须为对象。")
     if "truncated" in value and not isinstance(value["truncated"], bool):
         raise AnalysisError("Pi Agent诊断格式错误：truncated必须为布尔值。")
+    if "summary_stats" in value and not isinstance(value["summary_stats"], dict):
+        raise AnalysisError("Pi Agent诊断格式错误：summary_stats必须为对象。")
+    if "batch_summaries" in value and (not isinstance(value["batch_summaries"], list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("batch_id"), str)
+            or item.get("status") not in ("ok", "failed", "timeout", "not_started")
+            for item in value["batch_summaries"])):
+        raise AnalysisError("Pi Agent诊断格式错误：batch_summaries须为有效批次摘要数组。")
+    if "prompt_version" in value and (not isinstance(value["prompt_version"], str)
+                                       or not re.fullmatch(r"v2\+[0-9a-f]{8}", value["prompt_version"])):
+        raise AnalysisError("Pi Agent诊断格式错误：prompt_version指纹无效。")
     try:
         size = len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
     except (TypeError, ValueError, UnicodeError) as exc:
@@ -108,13 +117,33 @@ def _validate_diagnostics(value: Any) -> JsonObject:
 
 def result_diagnostics(result: JsonObject) -> JsonObject | None:
     """提取已完成Agent调用的轨迹，使后续业务校验失败仍可复核模型与工具调用。"""
-    if "trace" not in result and "runtime" not in result:
+    if not any(key in result for key in ("trace", *DIAGNOSTIC_FIELDS)):
         return None
     diagnostics = {"trace": result.get("trace", [])}
-    for key in ("runtime", "truncated"):
+    for key in DIAGNOSTIC_FIELDS:
         if key in result:
             diagnostics[key] = result[key]
     return _validate_diagnostics(diagnostics)
+
+
+def _node_error_info(error: Any, phase: str) -> JsonObject:
+    """兼容旧版字符串及二字段错误；新包络仅接收协议内的六个扁平字段。"""
+    if isinstance(error, str):
+        return host_error_info("AGENT_ERROR", error, phase)
+    if not isinstance(error, dict) or not isinstance(error.get("message"), str):
+        raise AnalysisError("Pi Agent错误格式错误：缺少错误消息。")
+    info = host_error_info("AGENT_ERROR", error["message"], phase)
+    for key in ("code", "phase", "batch_id"):
+        if error.get(key) is not None:
+            if not isinstance(error[key], str):
+                raise AnalysisError(f"Pi Agent错误格式错误：{key}必须为字符串。")
+            info[key] = safe_message(error[key])
+    status, orgs = error.get("http_status"), error.get("org_ids", [])
+    if status is not None and (type(status) is not int or not 100 <= status <= 599):
+        raise AnalysisError("Pi Agent错误格式错误：http_status无效。")
+    if not isinstance(orgs, list) or any(not isinstance(org, str) for org in orgs):
+        raise AnalysisError("Pi Agent错误格式错误：org_ids必须为字符串数组。")
+    return {**info, "http_status": status, "org_ids": [safe_message(org) for org in orgs]}
 
 
 def _letter_diagnostics(diagnostics: JsonObject | None) -> JsonObject | None:
@@ -132,6 +161,10 @@ def _letter_diagnostics(diagnostics: JsonObject | None) -> JsonObject | None:
 
 class ProcessCleanupError(AnalysisError):
     """未确认后代进程停止；上层不得据此清除活动容器标志。"""
+
+
+def _run_id(payload):
+    return payload.get("run_id") or payload.get("brief", {}).get("run_id") or payload.get("context", {}).get("run_id")
 
 
 @contextmanager
@@ -252,7 +285,31 @@ class PiAnalysisProvider:
             "codemode": os.getenv("RISK_CODEMODE", "0"),
         }
 
-    def _request(self, payload: JsonObject, budget_ms: int | None = None) -> JsonObject:
+    def _request(self, payload: JsonObject, budget_ms: int | None = None, *, on_timing=None) -> JsonObject:
+        budget_ms = task_budget_ms() if budget_ms is None else budget_ms
+        with llm_slot(payload.get("operation"), budget_ms, run_id=_run_id(payload), on_timing=on_timing) as remaining_ms:
+            return self._run_request(payload, remaining_ms)
+
+    def _run_request(self, payload: JsonObject, budget_ms: int) -> JsonObject:
+        """记录进程调用起止；日志只携带定位字段，stderr 始终留在进程边界内。"""
+        op = payload.get("operation")
+        run_id, lane = _run_id(payload), operation_lane(op)
+        phase = "synthesize" if op == "synthesize_risks" else op
+        started = time.monotonic_ns()
+        log_phase(logger, run_id, phase, op, lane, "started", 0)
+        try:
+            result = self._exchange(payload, budget_ms, phase)
+        except AnalysisError as exc:
+            if exc.error_info is None:
+                exc.error_info = host_error_info("AGENT_ERROR", str(exc), phase)
+            code = exc.error_info["code"]
+            log_phase(logger, run_id, phase, op, lane, "timeout" if code == "PROCESS_TIMEOUT" else "failed",
+                      (time.monotonic_ns() - started) // 1_000_000, code)
+            raise
+        log_phase(logger, run_id, phase, op, lane, "exited", (time.monotonic_ns() - started) // 1_000_000)
+        return result
+
+    def _exchange(self, payload: JsonObject, budget_ms: int, phase: str) -> JsonObject:
         """一次进程交换一个 JSON 请求/结果；失败保留根因并向上抛出。"""
         node = shutil.which("node")
         if not node or not RUNNER_PATH.is_file():
@@ -260,7 +317,6 @@ class PiAnalysisProvider:
                 "Pi Agent 未安装：需要 Node.js 22.19+，"
                 "请在 agent 目录执行 npm ci --ignore-scripts 和 npm run build。"
             )
-        budget_ms = task_budget_ms() if budget_ms is None else budget_ms
         payload = {**payload, "budget_ms": budget_ms}
         env = {**os.environ, "RISK_PYTHON_EXECUTABLE": sys.executable,
                "RISK_PROJECT_ROOT": str(ROOT), "RISK_PI_BATCH_TIMEOUT_MS": str(budget_ms)}
@@ -293,7 +349,8 @@ class PiAnalysisProvider:
                     except subprocess.TimeoutExpired as exc:
                         stop_tree()
                         process.communicate()
-                        raise AnalysisError("Pi任务预算及退出余量已耗尽，本次进程树已终止；可显式重试失败任务。") from exc
+                        message = "Pi任务预算及退出余量已耗尽，本次进程树已终止；可显式重试失败任务。"
+                        raise AnalysisError(message, error_info=host_error_info("PROCESS_TIMEOUT", message, phase)) from exc
                     returncode = process.returncode
         except OSError as exc:
             raise AnalysisError(f"Pi Agent 进程无法启动：{exc.strerror}") from exc
@@ -307,15 +364,15 @@ class PiAnalysisProvider:
             ) from exc
         if returncode or not isinstance(response, dict) or "error" in response:
             error = response.get("error", "执行失败") if isinstance(response, dict) else "返回格式错误"
-            if isinstance(error, dict):
-                error = error.get("message", "执行失败")
+            info = _node_error_info(error, phase)
+            message = "Pi Agent：" + info["message"]
             diagnostics = None
             if isinstance(response, dict) and "diagnostics" in response:
                 try:
                     diagnostics = _validate_diagnostics(response["diagnostics"])
                 except AnalysisError as exc:
-                    raise AnalysisError(f"Pi Agent：{error}；{exc}") from exc
-            raise AnalysisError(f"Pi Agent：{error}", diagnostics=diagnostics)
+                    raise AnalysisError(f"{message}；{exc}", error_info=info) from exc
+            raise AnalysisError(message, diagnostics=diagnostics, error_info=info)
         result_diagnostics(response)
         return response
 
@@ -433,11 +490,16 @@ class PiAnalysisProvider:
                 'read_evidence_ids': read_ids}
 
     def synthesize_risks(self, knowledge_prompt: str, dimension_ids: list[str],
-                         validation_summary: JsonObject, candidates: list[JsonObject]) -> JsonObject:
+                         validation_summary: JsonObject, candidates: list[JsonObject], *,
+                         knowledge_bundle: JsonObject | None = None, on_timing=None, run_id=None) -> JsonObject:
         """归并结果只能引用该行社本次有效观测；宿主再次核对跨进程结果。"""
-        result = self._request({"operation": "synthesize_risks", "knowledge_prompt": knowledge_prompt,
-                                "dimension_ids": dimension_ids, "validation_summary": validation_summary,
-                                "candidates": candidates})
+        payload = {"operation": "synthesize_risks", "knowledge_prompt": knowledge_prompt,
+                   "dimension_ids": dimension_ids, "validation_summary": validation_summary, "candidates": candidates}
+        if knowledge_bundle is not None:
+            payload["knowledge_bundle"] = knowledge_bundle
+        if run_id is not None:
+            payload["run_id"] = run_id
+        result = self._request(payload, on_timing=on_timing)
         diagnostics = result_diagnostics(result)
         allowed = {c["org_id"]: {e["evidence_id"] for e in c["evidence"]
                                   if e.get("usable", True) and e.get("quality_status") == "valid" and e.get("value") is not None}

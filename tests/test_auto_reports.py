@@ -59,7 +59,7 @@ def report_batch(api, tmp_path, monkeypatch):
         for org in "012":
             db.add(Observation(snapshot_id="batch", org_id=org, indicator_id="TEST_METRIC_097", value="135",
                                unit="%", data_date=day))
-    monkeypatch.setattr(risk_scans.provider, "synthesize_risks", lambda *args: {"executive_summary": "测试", "issues": []})
+    monkeypatch.setattr(risk_scans.provider, "_run_request", lambda *args, **kwargs: {"executive_summary": "测试", "issues": []})
     yield sessions, engine
     engine.dispose()
 
@@ -89,21 +89,30 @@ def test_scan_queues_reports_and_retries_failed_only(api, report_batch, monkeypa
         url = "/api/risk-scans/" + scan["id"]
         assert scan["status"] == "completed" and scan["auto_reports"]["status"] == "running"
         assert entered["0"].wait(5) and entered["1"].wait(5)
-        progress = api.get(url).json()["auto_reports"]
+        detail = api.get(url).json()
+        assert detail["observability"]["reports_finished_at"] is None
+        progress = detail["auto_reports"]
         assert [item["status"] for item in progress["items"]] == ["running", "running", "queued"]
         blocked = api.post(url + "/societies/0/draft")
         assert (blocked.status_code, blocked.json()["detail"]) == (409, "正在自动生成该行社风险报告，请稍候")
         assert api.post(url + "/auto-reports").json()["status"] == "running"
         release.set()
         risk_scans.shutdown_auto_reports()
-        progress = api.get(url).json()["auto_reports"]
+        detail = api.get(url).json()
+        finished = datetime.fromisoformat(detail["observability"]["reports_finished_at"])
+        assert finished >= datetime.fromisoformat(detail["observability"]["scan_visible_at"])
+        progress = detail["auto_reports"]
         assert (progress["status"], progress["total"], progress["completed"], progress["failed"]) == ("partial", 3, 2, 1)
         assert progress["items"][1]["error"] == "测试模型生成失败"
         assert progress["started_at"] <= progress["updated_at"]
 
+        release.clear()
         assert api.post(url + "/auto-reports").json()["completed"] == 2
+        assert api.get(url).json()["observability"]["reports_finished_at"] is None
+        release.set()
         risk_scans.shutdown_auto_reports()
         scan = api.get(url).json()
+        assert datetime.fromisoformat(scan["observability"]["reports_finished_at"]) >= finished
         assert scan["auto_reports"]["status"] == "completed" and calls == {"0": 1, "1": 2, "2": 1}
         assert {org: row["revision"] for org, row in scan["letter_drafts"].items()} == dict.fromkeys("012", 1)
         assert api.post(url + "/auto-reports").json()["status"] == "completed"
@@ -205,3 +214,66 @@ def test_report_storage_lock_preserves_original_502(api, report_batch, monkeypat
     assert (failed.status_code, failed.json()["detail"]) == (502, "测试撰函失败")
     assert any("风险报告失败记录写入失败" in message for message in caplog.messages)
     assert api.get(url).json()["letter_failures"] == {}
+
+
+@pytest.mark.parametrize("queue_timeout", [True, False], ids=["queue-timeout", "failed-batch"])
+def test_scan_failures_keep_stage_and_no_partial_cases(api, report_batch, monkeypatch, queue_timeout):
+    from contextlib import nullcontext
+    from backend import risk_scans
+    from backend.llm_gate import llm_slot
+    from backend.models import RiskCase
+
+    sessions, _ = report_batch
+    info = dict(code="PROVIDER_ERROR", phase="synthesize", http_status=503, batch_id="b002",
+                message="模型服务暂时不可用", org_ids=["1"])
+    summaries = [dict(batch_id="b002", wave_index=1, org_ids=["1"], status="failed", duration_ms=12,
+                      requests=1, submit_attempts=0, first_submit_ok=False,
+                      error_code=info["code"], error_message=info["message"])]
+
+    def failed(*args, **kwargs):
+        assert not queue_timeout, "排队超时时不能启动模型"
+        raise risk_scans.AnalysisError(info["message"], error_info=info, diagnostics={
+            "trace": [], "prompt_version": "v2+ab123456", "batch_summaries": summaries})
+
+    monkeypatch.setattr(risk_scans.provider, "_run_request", failed)
+    monkeypatch.setenv("RISK_LLM_MAX_CONCURRENCY", "1")
+    monkeypatch.setenv("RISK_LLM_FAST_RESERVE", "0")
+    monkeypatch.setenv("RISK_LLM_QUEUE_TIMEOUT_MS", "15")
+    with llm_slot("select", 1000) if queue_timeout else nullcontext():
+        response = api.post("/api/risk-scans", json={"snapshot_id": "batch"})
+    assert response.status_code == 502
+    error = response.json()["detail"]
+    assert set(error) == {"run_id", "message"}
+    detail = api.get("/api/risk-scans/" + error["run_id"]).json()
+    obs = detail["observability"]
+    assert detail["status"] == "failed" and obs["scan_visible_at"] is None and obs["scan_wall_ms"] >= 0
+    assert obs["stages"]["fetch"]["status"] == obs["stages"]["validate"]["status"] == "ok"
+    if queue_timeout:
+        assert set(obs["stages"]) == {"fetch", "validate", "queue"}
+        assert obs["stages"]["queue"]["status"] == "timeout" and obs["stages"]["queue"]["ms"] >= 15
+        assert detail["error_info"]["code"] == "QUEUE_TIMEOUT" and detail["error_info"]["phase"] == "queue"
+        assert obs["versions"]["prompt_version"] is None
+    else:
+        assert detail["error_info"] == info and detail["batch_summaries"] == summaries
+        assert obs["versions"]["prompt_version"] == "v2+ab123456"
+        assert obs["stages"]["synthesize"]["status"] == "failed"
+        listed = api.get("/api/risk-scans").json()[0]
+        assert "batch_summaries" not in listed and "batch_summaries" not in listed["selection"]["diagnostics"]
+    with sessions() as db:
+        assert db.scalar(select(RiskCase.id).where(RiskCase.run_id == error["run_id"])) is None
+
+
+def test_old_scan_reads_missing_diagnostics_without_backfill(api, report_batch):
+    from backend.models import AnalysisRun
+
+    sessions, _ = report_batch
+    response = api.post("/api/risk-scans", json={"snapshot_id": "batch", "auto_generate_reports": False})
+    response.raise_for_status()
+    run_id = response.json()["id"]
+    with sessions.begin() as db:
+        run = db.get(AnalysisRun, run_id)
+        run.selection = {k: v for k, v in run.selection.items() if k != "observability"}
+    detail = api.get("/api/risk-scans/" + run_id).json()
+    assert all(detail[key] is None for key in ("observability", "error_info", "batch_summaries", "summary_stats"))
+    with sessions() as db:
+        assert "observability" not in db.get(AnalysisRun, run_id).selection

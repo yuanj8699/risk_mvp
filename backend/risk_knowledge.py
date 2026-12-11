@@ -1,6 +1,7 @@
 """从业务知识卡和硬规则配置构造检索索引及可执行的扫描目录。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -8,18 +9,33 @@ from pathlib import Path
 from typing import Iterable
 
 
-def _read(filename: str) -> dict:
-    return json.loads(Path(__file__).with_name(filename).read_text(encoding="utf-8-sig"))
+def _read(filename: str) -> tuple[dict, str]:
+    raw = Path(__file__).with_name(filename).read_bytes()
+    return json.loads(raw), "v1+" + hashlib.sha256(raw).hexdigest()[:8]
 
 
-_KB = _read("indicator_knowledge_v1.json")
-_CONFIG = _read("risk_hard_rules.json")
+_KB, _KB_VERSION = _read("indicator_knowledge_v1.json")
+_CONFIG, _RULES_VERSION = _read("risk_hard_rules.json")
 DIMENSIONS = _CONFIG["dimensions"]
 GLOBAL_RULES: list[str] = _KB["global_rules"]
 INDICATOR_KB: list[dict] = _KB["indicators"]
 _BY_NAME = {card["name"]: card for card in INDICATOR_KB}
 _BY_MODULE = {dim["module"]: ident for ident, dim in DIMENSIONS.items() if dim.get("module")}
 INDICATORS: dict[str, dict] = {}
+
+
+def get_knowledge_versions() -> dict[str, str]:
+    """返回本进程已加载知识卡和规则的原始文件指纹。"""
+    return {"kb_version": _KB_VERSION, "rules_version": _RULES_VERSION}
+
+
+def synthesis_card(name: str) -> dict | None:
+    """归并只需解释、计算与口径字段，按知识卡正式名称投影。"""
+    card = _BY_NAME.get(name)
+    if card is None:
+        return None
+    fields = ("name", "risk_and_transmission", "scope_boundaries", "calculation", "bank_calculation", "core_standards")
+    return {key: card[key] for key in fields if key in card}
 
 
 def get_global_rules() -> list:

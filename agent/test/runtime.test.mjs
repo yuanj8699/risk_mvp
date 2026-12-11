@@ -194,7 +194,10 @@ test("CLI emits one JSON value and a nonzero exit on invalid input", () => {
   assert.equal(JSON.parse(ok.stdout).mode, "pi-demo");
   const invalid = spawnSync(process.execPath, ["dist/runner.js"], { cwd, input: "invalid-json", encoding: "utf8" });
   assert.equal(invalid.status, 1);
-  assert.equal(JSON.parse(invalid.stdout).error.code, "INVALID_INPUT");
+  assert.deepEqual(JSON.parse(invalid.stdout).error, {
+    code: "INVALID_INPUT", message: "Agent输入不是有效JSON", phase: null,
+    batch_id: null, http_status: null, org_ids: [],
+  });
 });
 
 test("选择指标采用单次及批次默认预算，支持独立环境覆盖", async t => {

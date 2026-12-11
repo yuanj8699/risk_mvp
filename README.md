@@ -152,6 +152,13 @@ RISK_PI_THINKING_LEVEL=low
 | `RISK_DATA_FETCHER` | `local` | `local`（本地 SQLite 快照）或 `quickbi`（内网 QuickBI OLAP） |
 | `RISK_DATABASE_URL` | `sqlite:///data/risk-testdata.db` | 应用归档库连接串，支持 SQLite（WAL）与 PostgreSQL |
 | `RISK_AUTO_REPORT_MAX` | `8` | 全辖扫描后后台自动生成重点风险报告的单批上限 |
+| `RISK_REPORT_WORKERS` | SQLite `2`，其他库 `4` | 自动出函线程数，1–16 |
+| `RISK_SYNTH_CONCURRENCY` | `6` | 每个归并请求同时执行的批数，1–12 |
+| `RISK_SYNTH_BATCH_SIZE` | `5` | 每批候选机构数，1–20 |
+| `RISK_LLM_MAX_CONCURRENCY` | `6` | 单个 Python 进程同时运行的 Pi 请求数，1–64；不是跨进程或逐模型调用限流 |
+| `RISK_LLM_FAST_RESERVE` | `min(2, 总槽数 - 1)` | 快车道专属预留，0 至总槽数减一；追问、局部改写、指标选择优先，不中断执行中请求 |
+| `RISK_LLM_SLOW_MAX_CONCURRENCY` | 总槽数减预留数 | 可设 1 至总槽数，实际取配置值与非预留槽数的较小值 |
+| `RISK_LLM_QUEUE_TIMEOUT_MS` | 本次请求预算 | 可设 1–600000 毫秒；不超过请求预算，排队耗时从执行预算扣除 |
 | `RISK_PI_THINKING_LEVEL` | `low` | 思考模型推理深度（`off` / `low` / `medium` / `high`） |
 | `RISK_PI_TIMEOUT_MS` | `90000` | 单次模型请求超时预算（毫秒） |
 | `RISK_PI_BATCH_TIMEOUT_MS` | `360000` | 批量风险归并总截止预算（毫秒） |

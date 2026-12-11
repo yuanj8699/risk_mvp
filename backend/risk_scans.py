@@ -12,6 +12,7 @@ import logging
 import os
 import socket
 from threading import Condition, Lock
+from time import monotonic_ns
 from weakref import WeakKeyDictionary, ref
 
 from fastapi import APIRouter, HTTPException
@@ -21,6 +22,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.dialects import postgresql, sqlite
 
 from .analysis import AnalysisError, provider, result_diagnostics
+from .analysis_errors import host_error_info, log_phase, safe_message
 from . import verification_layer
 from .data_fetcher import data_fetcher_name, get_data_fetcher
 from .metric_validator import validate_fetched_metrics
@@ -29,7 +31,8 @@ from .query_budget import _owner_is_dead
 from .run_cleanup import cleanup_failed_runs, delete_analysis_run
 from .models import (AnalysisRun, Indicator, Letter, LetterHistory, Organization, RiskCase,
                      SessionLocal, Snapshot, lock_analysis_run, uid)
-from .risk_knowledge import DIMENSIONS, INDICATORS, get_knowledge_pack, get_risk_dimensions, load_quickbi_bindings
+from .risk_knowledge import (DIMENSIONS, INDICATORS, get_global_rules, get_knowledge_pack, get_knowledge_versions,
+                             get_risk_dimensions, load_quickbi_bindings, synthesis_card)
 from .risk_letter import evaluate_letter_rules
 from .services import ServiceError, freeze_context
 
@@ -59,6 +62,19 @@ def _auto_report_limit():
     if limit < 0:
         raise HTTPException(422, "RISK_AUTO_REPORT_MAX 必须为非负整数")
     return limit
+
+
+def _report_worker_limit(dialect: str) -> int:
+    raw = os.getenv("RISK_REPORT_WORKERS")
+    if raw is None:
+        return 2 if dialect == "sqlite" else 4
+    try:
+        workers = int(raw)
+    except ValueError:
+        workers = 0
+    if not 1 <= workers <= 16:
+        raise HTTPException(422, "RISK_REPORT_WORKERS 必须为 1 至 16 之间的整数")
+    return workers
 
 
 def select_auto_report_targets(cases):
@@ -95,6 +111,10 @@ def _store_progress(run, rule, items, started_at=None):
                     started_at=started_at or (now if items else None), updated_at=now)
     result = run.selection["risk_scan_result"]
     selection = {**run.selection, "risk_scan_result": {**result, "auto_reports": progress}}
+    obs = selection.get("observability")
+    if obs and items:
+        finished = None if status == "running" else (obs["reports_finished_at"] or now)
+        selection["observability"] = {**obs, "reports_finished_at": finished}
     if status != "running":
         selection.pop("auto_report_owner", None)
     run.selection = selection
@@ -205,34 +225,40 @@ def _report_worker(sessions, bind, pool, run_id, org_id, regenerate):
             raise _ReportStorageClosed()
         return sessions()
 
+    started = monotonic_ns()
+    status, error_code = "ok", None
+    log_phase(logger, run_id, "report", "auto_report", "slow", "started")
     try:
         with _report_claim(run_id, org_id, automatic=True):
             with worker_session() as db, db.begin():
                 _mark_report(_lock_scan(db, run_id), org_id, "running")
             _generate_report(worker_session, run_id, org_id, regenerate, automatic=True)
     except _ReportStorageClosed:
+        status = "closed"
         return
     except Exception as exc:
+        status, error_code = "failed", type(exc).__name__
         if isinstance(exc, HTTPException) and exc.status_code == 404:
             return
-        message = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        message = safe_message(str(exc.detail) if isinstance(exc, HTTPException) else str(exc))
         try:
             with worker_session() as db, db.begin():
                 _mark_report(_lock_scan(db, run_id), org_id, "failed", error=message)
         except (_ReportStorageClosed, HTTPException, SQLAlchemyError):
-            logger.debug("无法写回已失效的扫描任务 %s/%s", run_id, org_id, exc_info=True)
+            logger.debug("无法写回已失效的扫描任务 %s/%s", run_id, org_id)
+    finally:
+        log_phase(logger, run_id, "report", "auto_report", "slow", status, (monotonic_ns() - started) // 1_000_000, error_code)
 
 
-def _enqueue_reports(sessions, bind, pool, run_id, jobs):
+def _enqueue_reports(sessions, bind, pool, run_id, jobs, workers):
     if not jobs:
         return
     with _pool_lock:
-        dialect = bind.dialect.name
-        if dialect not in _report_pools:
-            _report_pools[dialect] = ThreadPoolExecutor(max_workers=2 if dialect == "sqlite" else 4,
-                                                        thread_name_prefix="risk-report")
+        key = (bind.dialect.name, workers)
+        if key not in _report_pools:
+            _report_pools[key] = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="risk-report")
         for org, regenerate in jobs:
-            _report_pools[dialect].submit(_report_worker, sessions, bind, pool, run_id, org, regenerate)
+            _report_pools[key].submit(_report_worker, sessions, bind, pool, run_id, org, regenerate)
 
 
 def shutdown_auto_reports():
@@ -244,11 +270,18 @@ def shutdown_auto_reports():
         pool.shutdown(wait=True)
 
 
-def _public(run):
+def _public(run, *, detail=True):
+    selection = {key: value for key, value in run.selection.items()
+                 if key not in {"archive_metadata", "auto_report_owner", "identity", "summary_stats", "batch_summaries"}}
+    diagnostics = selection.get("diagnostics") or {}
+    if not detail and "batch_summaries" in diagnostics:
+        selection["diagnostics"] = {k: v for k, v in diagnostics.items() if k != "batch_summaries"}
     return {"id": run.id, "status": run.status, "snapshot_id": run.snapshot_id,
             "created_at": run.created_at.isoformat(), "summary": run.summary,
-            "selection": {key: value for key, value in run.selection.items()
-                          if key not in {"archive_metadata", "auto_report_owner", "identity"}},
+            "selection": selection, "observability": selection.get("observability"),
+            "error_info": selection.get("error_info"),
+            "summary_stats": run.selection.get("summary_stats", diagnostics.get("summary_stats")),
+            **({"batch_summaries": run.selection.get("batch_summaries", diagnostics.get("batch_summaries"))} if detail else {}),
             "letter_failures": {}, **(run.selection.get("risk_scan_result") or {})}
 
 
@@ -464,11 +497,24 @@ def screen(fetched, definitions, dimension_ids, validation):
     return candidates, by_org, history
 
 
+def synthesis_knowledge_bundle(selected, mapping, candidates, topic=""):
+    """构造候选指标到知识卡的索引；Node 在实际切批时按本批证据选卡。"""
+    involved = {row.get("indicator_id") for candidate in candidates
+                for row in (*candidate["signals"], *candidate["evidence"])}
+    cards = {}
+    for key, item in mapping.items():
+        if key in involved and item["source_status"] == "available" and set(selected).intersection(item["dimensions"]):
+            card = synthesis_card(item["kb_name"])
+            if card:
+                cards[key] = card
+    return {"global_rules": get_global_rules(), "focus_note": topic, "cards_by_indicator": cards}
+
+
 def synthesis_knowledge_prompt(selected, mapping, candidates, topic=""):
     """归并只传本次可执行的指标配置，以及命中或参与核心直判的知识卡。"""
     pack = get_knowledge_pack(selected)
     bound = [item for item in mapping.values() if item["source_status"] == "available"]
-    triggered = {signal["indicator_id"] for candidate in candidates for signal in candidate["signals"]}
+    triggered = {signal.get("indicator_id") for candidate in candidates for signal in candidate["signals"]}
     card_names = {item["kb_name"] for item in bound if item["indicator_id"] in triggered or (
         item["reference_rules"] and any(item["dimension_roles"].get(dim) == "direct_judge" for dim in selected))}
     config_fields = ("indicator_id", "name", "metric_kind", "aspect", "reference_rules")
@@ -493,14 +539,19 @@ def create_scan_http(data: ScanInput):
 
 def create_scan(data: ScanInput, identity: dict | None = None):
     """内部调用可传入可信身份；本地扫描只在相同身份下复用。"""
+    started = monotonic_ns()
+    observability = {"started_at": datetime.now(timezone.utc).isoformat(), "scan_visible_at": None,
+                     "reports_finished_at": None, "stages": {},
+                     "versions": {**get_knowledge_versions(), "prompt_version": None}}
     if data.auto_generate_reports:
         _auto_report_limit()
     external = data_fetcher_name() == "quickbi"
     try:
         fetcher = get_data_fetcher(identity=identity) if identity else get_data_fetcher()
     except (ValueError, OSError) as exc:
-        raise HTTPException(422, f"取数器配置错误：{exc}") from exc
+        raise HTTPException(422, f"取数器配置错误：{safe_message(str(exc))}") from exc
     with SessionLocal() as db:
+        workers = _report_worker_limit(db.get_bind().dialect.name) if data.auto_generate_reports else None
         snapshot = _quickbi_snapshot(db, data.snapshot_id) if external else db.get(Snapshot, data.snapshot_id)
         if not snapshot or snapshot.status != "ready":
             raise HTTPException(422, "请选择可用快照")
@@ -533,7 +584,10 @@ def create_scan(data: ScanInput, identity: dict | None = None):
                 db.refresh(run)
                 return _public(run)
             context = run.selection["task_context"]
-            run.selection = {**run.selection, "error": None, "attempt": run.selection.get("attempt", 1) + 1}
+            selection = dict(run.selection)
+            for field in ("error_type", "error_info", "diagnostics"):
+                selection.pop(field, None)
+            run.selection = {**selection, "error": None, "attempt": selection.get("attempt", 1) + 1}
         else:
             run_id = uid()
             context = freeze_context(db, run_id, snapshot, topic, [], scope)
@@ -547,6 +601,7 @@ def create_scan(data: ScanInput, identity: dict | None = None):
                               "dimension_ids": selected, "focus_note": topic, "attempt": 1, "mode": provider.mode,
                               **identity_fields})
             db.add(run)
+        run.selection = {**run.selection, "observability": observability}
         try:
             db.commit()
         except IntegrityError:
@@ -557,10 +612,34 @@ def create_scan(data: ScanInput, identity: dict | None = None):
             raise
         run_id, demo = run.id, snapshot.is_demo
     diagnostics = None
+    stages = observability["stages"]
+    phase = "fetch"
+    boundary_ms = 0
+
+    def elapsed_ms():
+        return (monotonic_ns() - started) // 1_000_000
+
+    def end_stage(next_phase):
+        nonlocal phase, boundary_ms
+        end = elapsed_ms()
+        stages[phase] = {"status": "ok", "ms": end - boundary_ms}
+        log_phase(logger, run_id, phase, "create_scan", None, "ok", end - boundary_ms)
+        phase, boundary_ms = next_phase, end
+
+    def on_timing(timing):
+        # 闸门在释放锁后回传实测等待；入队前的准备时间归入 validate。
+        nonlocal phase, boundary_ms
+        end = elapsed_ms()
+        stages["validate"]["ms"] += end - boundary_ms - timing["queue_ms"]
+        stages["queue"] = {"status": "ok", "ms": timing["queue_ms"],
+                           **{key: timing[key] for key in ("lane", "budget_ms", "remaining_ms")}}
+        phase, boundary_ms = "synthesize", end
+
     try:
         mapping = {k: v for k, v in INDICATORS.items() if set(v.get("dimensions", [])) & set(selected)
                    and (not v.get("optional_demo_indicator") or k in available)}
         fetched = fetcher.fetch({**context, "org_scope": scope}, mapping.keys())
+        end_stage("validate")
         if external:
             context = {**context, "org_scope": [org["org_id"] for org in fetched["organizations"]]}
         mapping = {key: {**item, "source_status": "available" if key in available else "missing_source"}
@@ -568,13 +647,19 @@ def create_scan(data: ScanInput, identity: dict | None = None):
         validation = validate_fetched_metrics(fetched, mapping)
         candidates, by_org, history = screen(fetched, mapping, selected, validation)
         prompt = synthesis_knowledge_prompt(selected, mapping, candidates, topic)
+        bundle = synthesis_knowledge_bundle(selected, mapping, candidates, topic)
         model_validation = {key: validation[key] for key in ("total_org_count", "covered_org_count",
                             "available_indicator_count", "missing_source", "missing_count", "stale_count",
                             "unit_mismatch_count", "reminders")}
         if external:
             model_validation["visibility"] = fetched["visibility"]
-        synthesis = provider.synthesize_risks(prompt, selected, model_validation, candidates)
+        end_stage("queue")
+        synthesis = provider.synthesize_risks(prompt, selected, model_validation, candidates,
+                                              knowledge_bundle=bundle, on_timing=on_timing, run_id=run_id)
+        end_stage("archive")
         diagnostics = result_diagnostics(synthesis)
+        if diagnostics:
+            observability["versions"]["prompt_version"] = diagnostics.get("prompt_version")
         issues = defaultdict(list)
         for issue in synthesis["issues"]:
             issues[issue["org_id"]].append(issue)
@@ -625,24 +710,51 @@ def create_scan(data: ScanInput, identity: dict | None = None):
             _, jobs = _plan_reports(db, run, targets, enabled=data.auto_generate_reports)
             bind = db.get_bind()
             pool = bind.pool
+            db.flush()
+            # 可见里程碑随主事务一起落盘；提交返回后的真实归档耗时写入日志。
+            end = elapsed_ms()
+            stages["archive"] = {"status": "ok", "ms": end - boundary_ms}
+            observability.update(scan_visible_at=datetime.now(timezone.utc).isoformat(), scan_wall_ms=end)
+            run.selection = {**run.selection, "observability": observability,
+                             **{key: diagnostics[key] for key in ("summary_stats", "batch_summaries")
+                                if diagnostics and key in diagnostics}}
             db.commit()
+            log_phase(logger, run_id, "archive", "create_scan", None, "ok", elapsed_ms() - boundary_ms)
             response = _public(run)
     except Exception as exc:
+        if isinstance(exc, AnalysisError):
+            diagnostics = exc.diagnostics or diagnostics
+        message = safe_message(str(exc))
+        info = (getattr(exc, "error_info", None) or host_error_info(type(exc).__name__, message, phase))
+        error_phase = info.get("phase") or phase
+        info = {**info, "phase": error_phase}
+        end = elapsed_ms()
+        if error_phase == "queue" and "queue" in stages:
+            stages["queue"]["status"] = "timeout" if info["code"] == "QUEUE_TIMEOUT" else "failed"
+        else:
+            stages[phase] = {"status": "timeout" if info["code"] in ("TIMEOUT", "PROCESS_TIMEOUT", "QUEUE_TIMEOUT")
+                             else "failed", "ms": end - boundary_ms}
+        observability.update(scan_visible_at=None, scan_wall_ms=end)
+        if diagnostics:
+            observability["versions"]["prompt_version"] = diagnostics.get("prompt_version")
+        log_phase(logger, run_id, error_phase, "create_scan", stages.get("queue", {}).get("lane"),
+                  "failed", stages.get(error_phase, {}).get("ms"), info.get("code"))
         with SessionLocal() as db:
             run = _run(db, run_id)
             run.status = "failed"
-            run.selection = {**run.selection, "error": str(exc), "error_type": type(exc).__name__,
-                             "diagnostics": exc.diagnostics if isinstance(exc, AnalysisError) else diagnostics}
+            run.selection = {**run.selection, "error": message, "error_type": type(exc).__name__,
+                             "diagnostics": diagnostics, "error_info": info, "observability": observability}
             db.commit()
-        raise HTTPException(502, {"run_id": run_id, "message": str(exc)}) from exc
-    _enqueue_reports(SessionLocal, bind, pool, run_id, jobs)
+        raise HTTPException(502, {"run_id": run_id, "message": message}) from exc
+    if workers is not None:
+        _enqueue_reports(SessionLocal, bind, pool, run_id, jobs, workers)
     return response
 
 
 @router.get("/risk-scans")
 def list_scans():
     with SessionLocal() as db:
-        return [_public(r) for r in db.scalars(select(AnalysisRun).where(
+        return [_public(r, detail=False) for r in db.scalars(select(AnalysisRun).where(
             AnalysisRun.selection["kind"].as_string() == "risk_scan").order_by(AnalysisRun.created_at.desc()).limit(100))]
 
 
@@ -674,11 +786,12 @@ def start_auto_reports(run_id: str, data: AutoReportInput | None = None):
         current = run.selection["risk_scan_result"].get("auto_reports", {})
         if _batch_is_live(run, current):
             return current
+        workers = _report_worker_limit(db.get_bind().dialect.name)
         progress, jobs = _plan_reports(db, run, targets, enabled=True,
                                        retry_failed_only=data.retry_failed_only if data else True)
         bind = db.get_bind()
         pool = bind.pool
-    _enqueue_reports(sessions, bind, pool, run_id, jobs)
+    _enqueue_reports(sessions, bind, pool, run_id, jobs, workers)
     return progress
 
 
@@ -715,10 +828,11 @@ def _generate_report(sessions, run_id, org_id, regenerate, *, automatic=False):
     try:
         content, diagnostics = compose_risk_letter_with_trace(case)
     except AnalysisError as exc:
+        message = safe_message(str(exc))
         logger.warning("风险报告生成失败 run_id=%s org_id=%s org_name=%s regenerate=%s error=%s",
-                       run_id, org_id, case.org_name, regenerate, str(exc))
+                       run_id, org_id, case.org_name, regenerate, message)
         failure_record = {**(getattr(exc, "diagnostics", None) or {}), "org_id": org_id, "org_name": case.org_name,
-                          "error": str(exc), "regenerate": bool(regenerate), "updated_at": datetime.now(timezone.utc).isoformat()}
+                          "error": message, "regenerate": bool(regenerate), "updated_at": datetime.now(timezone.utc).isoformat()}
         try:
             with sessions() as db, db.begin():
                 run = _lock_scan(db, run_id)
@@ -731,7 +845,7 @@ def _generate_report(sessions, run_id, org_id, regenerate, *, automatic=False):
             # 诊断写入是独立事务，失败时仍需向调用方返回原报告生成错误。
             logger.warning("风险报告失败记录写入失败 run_id=%s org_id=%s error_type=%s",
                            run_id, org_id, type(storage_error).__name__)
-        raise HTTPException(502, str(exc)) from exc
+        raise HTTPException(502, message) from exc
     evidence_hash = hash_json({"triggered": case.evidence, "queried": []})
     with sessions() as db, db.begin():
         run = _lock_scan(db, run_id)

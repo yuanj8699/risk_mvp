@@ -127,3 +127,27 @@ test('synchronous provider failure preserves a redacted root cause in failure di
     return true;
   });
 });
+
+test('object errors preserve useful details and status while redacting nested and cyclic values', () => {
+  const nested = { cause: { reason: '模型不可用', api_key: 'hidden-key' } };
+  nested.cause.parent = nested;
+  for (const [input, expected] of [
+    [{ detail: '临时故障', error: '备用' }, '临时故障'],
+    [{ error: '服务忙' }, '服务忙'],
+    [nested, '模型不可用'],
+    [Object.assign(new Error('服务未就绪'), { code: 'REMOTE', statusCode: 503 }), '服务未就绪'],
+  ]) {
+    const safe = safeError(input);
+    assert.ok(safe.message.includes(expected));
+    assert.ok(safe.message.length <= 512);
+    assert.doesNotMatch(safe.message, /\[object Object\]|hidden-key/);
+    if (input.code) { assert.equal(safe.code, 'REMOTE'); assert.equal(safe.http_status, 503); }
+  }
+  assert.equal(safeError({ message: 'x'.repeat(520) }).message.length, 512);
+});
+
+test('provider usage retains reported zeros and leaves absent counters unknown', async () => {
+  const tap = createModelTap({event:'request',status:'running'}, model, {messages:[]}, {}, true, []);
+  await tap.options.onProviderStreamEvent({ usage: { prompt_tokens: 9, completion_tokens: 0 } }, model);
+  assert.deepEqual(tap.tokens, { input: 9, output: 0, total: null, cache_read: null });
+});

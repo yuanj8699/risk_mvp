@@ -1,5 +1,6 @@
 /** Python调用入口：stdin读取单个JSON请求，stdout返回单个结果；负责取消与错误脱敏。 */
 import { RiskAgentError, runRequest } from "./runtime.js";
+import { safeError } from "./model-tap.js";
 // 每个进程处理一个请求；stdout只写JSON协议，不混入日志、密钥或模型原始响应。
 const abort = new AbortController();
 const cancel = () => abort.abort();
@@ -39,7 +40,9 @@ catch (error) {
     const safe = error instanceof RiskAgentError
         ? error
         : new RiskAgentError("RUNTIME_ERROR", "Pi运行时执行失败；请检查已安装依赖与本地配置");
-    const response = { error: { code: safe.code, message: safe.message }, diagnostics: safe.diagnostics ?? { trace: [] } };
+    const info = safe.error_info;
+    const cleaned = safeError(info, [process.env.RISK_PI_API_KEY ?? ""]);
+    const response = { error: { ...info, code: cleaned.code, message: cleaned.message }, diagnostics: safe.diagnostics ?? { trace: [] } };
     process.stdout.write(JSON.stringify(response) + "\n");
     process.exitCode = 1;
 }
